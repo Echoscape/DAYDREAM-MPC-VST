@@ -1,0 +1,17 @@
+{
+  "name": "Daydream",
+  "manufacturer": "ECHOSCAPE",
+  "version": "1.0.0",
+  "format": "vst2",
+  "kind": "instrument",
+  "uid": "EdDr",
+  "numInputs": 0,
+  "numOutputs": 2,
+  "category": "Instrument",
+  "file32": "VST/daydream-arm32.so",
+  "file64": "VST/daydream-arm64.so",
+  "description": "Daydream: genre-flavoured MIDI variations (chords, bass, melody, arp, drums) of a captured loop, a .mid file or a genre progression, played with built-in sounds and exported as .mid.",
+  "author": "ECHOSCAPE",
+  "url": "https://www.thumpermusic.us/",
+  "license": "MIT"
+}
