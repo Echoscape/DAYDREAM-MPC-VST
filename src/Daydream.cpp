@@ -31,9 +31,12 @@ enum P
     kDream, kEvolve, kExport, kExportAll, kInput, kPadBase, kRecapture,
     kModeChords, kModeBass, kModeMelody, kModeArp, kModeDrums,
     kLvlChords, kLvlBass, kLvlMelody, kLvlArp, kLvlDrums,
-    kPlayback, kMidiOut, kStatus, kChordLabel, kVarLabel1, kNumParams = kVarLabel1 + 8
+    kPlayback, kMidiOut, kStatus, kChordLabel, kVarLabel1,
+    // added in 1.1 (new parameters go at the end, so older projects keep loading)
+    kStart = kVarLabel1 + 8, kPadsPick, kFilePrev, kFileNext, kListen, kKeyLine, kSaveNote, kSaved, kNumParams
 };
-enum Input { kInputOff = 0, kInputPads, kInputKeys, kInputDrums };
+enum Input { kInputOff = 0, kInputPads, kInputKeys, kInputDrums };      // 1.0's Input knob: still accepted, passed on to Start From / Pads Pick
+enum Start { kStartStyle = 0, kStartKeys, kStartDrums, kStartFile, kStartDream };
 constexpr int kMaxFiles = 512;
 constexpr int kSlots = 4;
 constexpr int kMaxCapture = 2048;
@@ -92,47 +95,58 @@ public:
         std::vector<std::string> genres; for (auto& p : dream::presets()) genres.push_back (p.name);
         std::vector<std::string> keys { "Auto" };
         for (int m = 0; m < 2; ++m) for (int k = 0; k < 12; ++k) keys.push_back (std::string (dream::noteName (k)) + (m ? " min" : " maj"));
-        const std::vector<std::string> modes { "Vary", "Keep", "Off" };
+        const std::vector<std::string> modes { "Change", "Keep", "Off" };
 
-        addParam (mpc::floatParam ("output", "Output", -24.0f, 12.0f, 0.0f, "dB", 1));
-        addParam (mpc::choiceParam ("genre", "Genre", genres, 0));
-        addParam (mpc::intParam ("source", "Source", 0, kMaxFiles, 0));
+        addParam (mpc::floatParam ("output", "Volume", -24.0f, 12.0f, 0.0f, "dB", 1));
+        addParam (mpc::choiceParam ("genre", "Style", genres, 0));
+        addParam (mpc::intParam ("source", "MIDI File", 0, kMaxFiles, 0));
         addParam (mpc::choiceParam ("key", "Key", keys, 0));
-        addParam (mpc::choiceParam ("bars", "Bars", { "Source", "4", "8", "16" }, 2));
-        addParam (mpc::floatParam ("wild", "Wildness", 0.0f, 100.0f, 45.0f, "%", 0));
-        addParam (mpc::floatParam ("complexity", "Complexity", 0.0f, 100.0f, 50.0f, "%", 0));
+        addParam (mpc::choiceParam ("bars", "Length", { "Auto", "4", "8", "16" }, 2));
+        addParam (mpc::floatParam ("wild", "Wild", 0.0f, 100.0f, 45.0f, "%", 0));
+        addParam (mpc::floatParam ("complexity", "Busy", 0.0f, 100.0f, 50.0f, "%", 0));
         addParam (mpc::floatParam ("swing", "Swing", 0.0f, 100.0f, 0.0f, "%", 0));
-        addParam (mpc::floatParam ("humanize", "Humanize", 0.0f, 100.0f, 15.0f, "%", 0));
-        addParam (mpc::intParam ("variation", "Variation", 1, 8, 1));
-        addParam (mpc::boolParam ("dream", "Dream", false));
-        addParam (mpc::boolParam ("evolve", "Evolve", false));
-        addParam (mpc::boolParam ("export", "Export", false));
-        addParam (mpc::boolParam ("export_all", "Export All", false));
+        addParam (mpc::floatParam ("humanize", "Loose", 0.0f, 100.0f, 15.0f, "%", 0));
+        addParam (mpc::intParam ("variation", "Dream", 1, 8, 1));
+        addParam (mpc::boolParam ("dream", "New Dreams", false));
+        addParam (mpc::boolParam ("evolve", "More Like This", false));
+        addParam (mpc::boolParam ("export", "Save", false));
+        addParam (mpc::boolParam ("export_all", "Save All", false));
         addParam (mpc::choiceParam ("input", "Input", { "Off", "Pads", "Capture Keys", "Capture Drums" }, 0));
-        addParam (mpc::intParam ("pad_base", "Pad Base", 0, 116, 36));
-        addParam (mpc::boolParam ("recapture", "Recapture", false));
+        addParam (mpc::intParam ("pad_base", "First Pad", 0, 116, 36));
+        addParam (mpc::boolParam ("recapture", "Start Over", false));
         for (int r = 0; r < dream::kNumRoles; ++r)
             addParam (mpc::choiceParam ((lower (dream::roleName (r)) + "_mode").c_str(), (std::string (dream::roleName (r)) + " Mode").c_str(), modes, 0));
         for (int r = 0; r < dream::kNumRoles; ++r)
             addParam (mpc::floatParam ((lower (dream::roleName (r)) + "_level").c_str(), (std::string (dream::roleName (r)) + " Level").c_str(), 0.0f, 100.0f, 80.0f, "%", 0));
-        addParam (mpc::choiceParam ("playback", "Playback", { "With Transport", "Always", "Off" }, 0));
+        addParam (mpc::choiceParam ("playback", "Play Sound", { "With MPC", "Always", "Never" }, 0));
         addParam (mpc::boolParam ("midi_out", "MIDI Out", false));
         auto label = [&] (const char* id, const char* name) { mpc::Param p = mpc::intParam (id, name, 0, 999, 0); p.automatable = false; addParam (p); };
         label ("status", "Status");
         label ("chord_label", "Chord Row");
         for (int i = 0; i < 8; ++i) label (("var_label_" + std::to_string (i + 1)).c_str(), ("Var " + std::to_string (i + 1) + " Name").c_str());
+        addParam (mpc::choiceParam ("start", "Start From", { "The Style", "My Keys", "My Drums", "A MIDI File", "A Dream" }, 0));
+        addParam (mpc::boolParam ("pads_pick", "Pads Pick Dreams", false));
+        addParam (mpc::boolParam ("file_prev", "File Back", false));
+        addParam (mpc::boolParam ("file_next", "File Next", false));
+        label ("listen", "Listening");
+        label ("key_line", "Key And Length");
+        label ("save_note", "Save Note");
+        { mpc::Param p = mpc::boolParam ("saved", "Saved", false); p.automatable = false; addParam (p); }
 
         scanFolders();
         seed = 0xDA7D2EA3u;
         ready = true;
         regenerate (false);
+        for (int i = 0; i < kNumParams; ++i) seen[i].store (getInt (i));
         worker = std::thread ([this] { workerLoop(); });
+        screen = std::thread ([this] { screenLoop(); });
     }
 
     ~Daydream() override
     {
         quit.store (true);
         if (worker.joinable()) worker.join();
+        if (screen.joinable()) screen.join();
     }
 
     void prepare (double sampleRate, int) override
@@ -152,6 +166,7 @@ public:
         float* L = ctx.outputs[0];
         float* R = ctx.outputs[1];
         std::fill (L, L + n, 0.0f); std::fill (R, R + n, 0.0f);
+        running.store (true, std::memory_order_relaxed);
 
         const auto& t = ctx.transport;
         const double bpm = (t.valid && t.tempoValid) ? mpc::clamp (t.bpm, 20.0, 400.0) : 120.0;
@@ -163,6 +178,10 @@ public:
         if (! playing) freePpq += n * bps;
 
         handleMidiIn (ctx, ppq, bps, playing);
+        // While it records you, only the parts you are not playing stay on, so you can hear yourself.
+        const bool recording = captureState.load (std::memory_order_relaxed) == 2;
+        if (recording && ! lastRecording) { synth.allOff(); flushMidiOffs (0); for (int i = 0; i < ctx.numMidiEvents; ++i) hearKey (ctx.midi[i]); }
+        lastRecording = recording;
 
         // grab the current set of variations (lock-free hand-off)
         int idx;
@@ -188,6 +207,7 @@ public:
             const double span = n * bps;
             for (const auto& e : evs)
             {
+                if (recording && (e.role == dream::kDrums) == capDrums) continue;
                 double dt = e.t - p0;
                 if (dt < 0) dt += Lb;                        // loop wrap
                 if (dt >= 0 && dt < span && ns < 256) starts[ns++] = { mpc::clamp ((int) (dt / bps), 0, n - 1), &e };
@@ -225,19 +245,32 @@ public:
     {
         if (! ready || applying) return;
         const bool on = plain >= 0.5f;
+        // The MPC can write a value again that we already have: the second half of a tap, or our own report coming back.
+        // These three act when they change, so a repeat must do nothing.
+        if (index == kStart || index == kSource || index == kVariation) { const int v = (int) std::lround (plain); if (seen[index].exchange (v) == v) return; }
         switch (index)
         {
             case kGenre: case kKey: case kBars: case kWild: case kComplexity: case kSwing: case kHumanize:
             case kModeChords: case kModeBass: case kModeMelody: case kModeArp: case kModeDrums:
                 regenerate (false); break;
-            case kSource: selectSource ((int) std::lround (plain)); break;
-            case kVariation: bumpStatus(); break;
-            case kDream: if (on && ! prevBtn[0]) regenerate (true); prevBtn[0] = on; break;
-            case kEvolve: if (on && ! prevBtn[1]) evolve(); prevBtn[1] = on; break;
-            case kExport: if (on && ! prevBtn[2]) exportMidi (false); prevBtn[2] = on; break;
-            case kExportAll: if (on && ! prevBtn[3]) exportMidi (true); prevBtn[3] = on; break;
-            case kInput: { const int m = (int) std::lround (plain); if (m == kInputKeys || m == kInputDrums) armCapture(); else captureState.store (0); break; }
-            case kRecapture: if (on && ! prevBtn[4]) armCapture(); prevBtn[4] = on; break;
+            case kSource: { const int v = (int) std::lround (plain); quiet (kStart, (float) (v > 0 ? kStartFile : kStartStyle)); captureState.store (0); selectSource (v); break; }
+            case kStart: startFrom ((int) std::lround (plain)); break;
+            case kFilePrev: if (tapped (5, on)) stepFile (-1); break;
+            case kFileNext: if (tapped (6, on)) stepFile (1); break;
+            case kVariation: quiet (kSaved, 0); bumpStatus(); break;
+            case kDream: if (tapped (0, on)) regenerate (true); break;
+            case kEvolve: if (tapped (1, on)) evolve(); break;
+            case kExport: if (tapped (2, on)) exportMidi (false); break;
+            case kExportAll: if (tapped (3, on)) exportMidi (true); break;
+            case kInput:                                            // projects and automation from 1.0
+            {
+                const int m = (int) std::lround (plain);
+                if (m == kInputPads) quiet (kPadsPick, 1);
+                else if (m == kInputKeys || m == kInputDrums) change (kStart, (float) (m == kInputKeys ? kStartKeys : kStartDrums));
+                quiet (kInput, 0);
+                break;
+            }
+            case kRecapture: if (tapped (4, on)) armCapture(); break;
             default: break;
         }
     }
@@ -248,11 +281,15 @@ public:
         if (index == kSource)
         {
             if (customSource.load()) { std::lock_guard<std::mutex> lock (genMutex); out = source.valid ? source.name : std::string ("Custom"); return true; }
-            if (v <= 0) { out = "Genre only"; return true; }
+            if (midiFiles.empty()) { out = "No MIDI files yet"; return true; }
+            if (v <= 0) { out = "None"; return true; }
             out = v <= (int) midiFiles.size() ? std::to_string (v) + " " + stem (midiFiles[(size_t) v - 1]) : std::string ("-");
             return true;
         }
         if (index == kPadBase) { out = std::string (dream::noteName (v)) + std::to_string (v / 12 - 2) + " (" + std::to_string (v) + ")"; return true; }
+        if (index == kListen) { out = listenText (v); return true; }
+        if (index == kKeyLine) { std::lock_guard<std::mutex> lock (labelMutex); out = keyLine; return true; }
+        if (index == kSaveNote) { std::lock_guard<std::mutex> lock (labelMutex); out = saveText.empty() ? std::string ("Saved in Daydream/MIDI Out") : saveText; return true; }
         if (index == kStatus || index == kChordLabel || (index >= kVarLabel1 && index < kVarLabel1 + 8))
         {
             std::lock_guard<std::mutex> lock (labelMutex);
@@ -282,6 +319,7 @@ public:
         for (const auto& part : source.parts) { u32 ((uint32_t) part.size()); for (const auto& nt : part) { f32 (nt.t); f32 (nt.d); u32 ((uint32_t) nt.p); f32 (nt.v); } }
         u32 ((uint32_t) source.chords.size());
         for (const auto& c : source.chords) { f32 (c.start); f32 (c.len); u32 ((uint32_t) c.root); u32 ((uint32_t) c.iv.size()); for (int x : c.iv) u32 ((uint32_t) (x + 64)); }
+        for (int i : { (int) kStart, (int) kSource, (int) kSaved }) u32 ((uint32_t) getInt (i));      // since 1.1
     }
 
     void loadExtraState (const uint8_t* data, size_t size) override
@@ -310,6 +348,9 @@ public:
             if (! c.iv.empty()) s.chords.push_back (c);
         }
         if (! ok) return;
+        const bool since11 = p + 12 <= size;
+        const int start = since11 ? (int) (u32() % 5) : 0, sourceNo = since11 ? (int) std::min (u32(), (uint32_t) kMaxFiles) : getInt (kSource);
+        const bool saved = since11 && u32() == 1;
         {
             std::lock_guard<std::mutex> lock (genMutex);
             seed = sd;
@@ -317,8 +358,20 @@ public:
             sourceFile.clear();
             if (! file.empty()) for (auto& f : midiFiles) if (relName (f) == file) sourceFile = f;
             customSource.store (source.valid && file.empty());
+            int at = sourceNo;
+            for (size_t i = 0; i < midiFiles.size() && i < (size_t) kMaxFiles; ++i) if (! sourceFile.empty() && midiFiles[i] == sourceFile) at = (int) i + 1;
+            quiet (kSource, (float) at);                           // the file's number moves when files are added
+            // which START card this source belongs to (1.0 projects didn't store it)
+            if (source.valid) captureState.store (0);              // already captured: don't listen again until asked
+            if (since11) quiet (kStart, (float) start);
+            else if (! source.valid) { if (getInt (kStart) >= kStartFile) quiet (kStart, kStartStyle); }
+            else
+            {
+                quiet (kStart, (float) (! file.empty() ? kStartFile : source.name.compare (0, 14, "Captured drums") == 0 ? kStartDrums : source.name.compare (0, 8, "Captured") == 0 ? kStartKeys : kStartDream));
+            }
         }
         regenerate (false);
+        quiet (kSaved, saved ? 1.0f : 0.0f);
     }
 
 private:
@@ -328,7 +381,7 @@ private:
         info.name = "Daydream";
         info.vendor = "ECHOSCAPE";
         info.uniqueId = MPC_FOURCC ('E', 'd', 'D', 'r');
-        info.version = 1000;
+        info.version = 1100;
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
@@ -402,6 +455,7 @@ private:
             vars[(size_t) i].number = i + 1;
         }
         genKey = base.key; genBars = base.bars; genPreset = P.name;
+        quiet (kSaved, 0);
         publish();
         updateLabels();
     }
@@ -443,10 +497,11 @@ private:
                 varText[(size_t) i] = t.substr (0, 31);
             }
             keyText = std::string (dream::noteNameIn (genKey.tonic, genKey.tonic, genKey.minor)) + (genKey.minor ? "m" : "");
+            keyLine = "Key of " + keyText + ", " + std::to_string (genBars) + " bars";
             sourceText = source.valid ? source.name : std::string ("genre");
         }
-        uint32_t all = 0;
-        for (int i = 0; i < 8; ++i) { const uint32_t h = hashText (varText[(size_t) i] + chordText[(size_t) i]); all = all * 31u + h; set (kVarLabel1 + i, (float) (hashText (varText[(size_t) i]) % 1000)); }
+        uint32_t all = hashText (keyLine);
+        for (int i = 0; i < 8; ++i) { const uint32_t h = hashText (varText[(size_t) i] + chordText[(size_t) i]); all = all * 31u + h; quiet (kVarLabel1 + i, (float) (hashText (varText[(size_t) i]) % 1000)); }
         labelHash.store (all, std::memory_order_relaxed);
         bumpStatus();
     }
@@ -462,8 +517,66 @@ private:
     void bumpStatus()
     {
         const uint32_t h = labelHash.load (std::memory_order_relaxed), v = (uint32_t) getInt (kVariation);
-        set (kStatus, (float) ((h + v * 131u) % 1000u));
-        set (kChordLabel, (float) ((h + v * 257u + 7u) % 1000u));
+        quiet (kStatus, (float) ((h + v * 131u) % 1000u));
+        quiet (kChordLabel, (float) ((h + v * 257u + 7u) % 1000u));
+        quiet (kKeyLine, (float) ((h + 13u) % 1000u));
+    }
+
+    // Set a parameter's value without running its action. The screen thread tells the MPC. Safe on the audio thread.
+    void quiet (int i, float plain)
+    {
+        const float v = param (i).toNormalised (plain);
+        seen[i].store ((int) std::lround (plain));
+        if (values_[(size_t) i]->exchange (v) != v) moved[i].store (true);
+    }
+    // Set a parameter ourselves and run its action.
+    void change (int i, float plain) { set (i, plain); moved[i].store (true); }
+
+    // The MPC sends one tap on a button as two presses, 30-140 ms apart. A press counts only when the button has been
+    // quiet for a moment, so SAVE writes one file and NEXT moves one file.
+    bool tapped (int button, bool on)
+    {
+        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now().time_since_epoch()).count();
+        const bool fresh = now - lastTouch[button].exchange (now) >= tapGapMs;
+        return ! prevBtn[button].exchange (on) && on && fresh;
+    }
+
+    // The MPC redraws a value that the plugin changed itself only when it is told. Telling it can wait on its screen, so
+    // this has its own thread: never the audio thread, and never while holding a lock.
+    void screenLoop()
+    {
+        while (! quit.load())
+        {
+            std::this_thread::sleep_for (std::chrono::milliseconds (30));
+            if (! running.load()) continue;                 // the MPC is still loading us
+            for (int i = 0; i < kNumParams && ! quit.load(); ++i) if (moved[i].exchange (false)) notifyHostParameterChanged (i);
+        }
+    }
+
+    // The START page: what the dreams are built from.
+    void startFrom (int from)
+    {
+        if (from == kStartKeys || from == kStartDrums) { armCapture(); return; }
+        captureState.store (0);
+        if (from == kStartStyle) { quiet (kSource, 0); selectSource (0); }
+        else if (from == kStartDream && ! customSource.load()) quiet (kStart, getInt (kSource) > 0 ? kStartFile : kStartStyle);      // only More Like This gets here
+        else if (from == kStartFile) { if (getInt (kSource) < 1 && ! midiFiles.empty()) quiet (kSource, 1); selectSource (getInt (kSource)); }
+    }
+
+    void stepFile (int by)
+    {
+        const int n = (int) midiFiles.size();
+        if (n == 0) return;
+        const int v = getInt (kSource);
+        change (kSource, (float) (v < 1 || v > n ? 1 : (v - 1 + by + n) % n + 1));
+    }
+
+    // kListen holds the capture state: 0 idle, 1 done, 100 armed, 200 + bars * 20 + current bar while recording.
+    static std::string listenText (int v)
+    {
+        if (v >= 200) { const int k = v - 200; return "Listening, bar " + std::to_string (k % 20 + 1) + " of " + std::to_string (k / 20); }
+        if (v >= 100) return "Ready to listen";
+        return v > 0 ? "Got it. Your dreams are ready." : "Tap Start Over to listen";
     }
 
     void selectSource (int v)
@@ -498,6 +611,8 @@ private:
             source = s; sourceFile.clear();
             seed = seed * 1664525u + 1013904223u;
         }
+        captureState.store (0);
+        quiet (kStart, kStartDream);
         setCustomSourceKnob();
         regenerate (false);
     }
@@ -528,6 +643,12 @@ private:
             std::fclose (fp);
         }
         mpc::log ("Daydream: exported %d file(s) to %s", ok, outFolder.c_str());
+        {
+            std::lock_guard<std::mutex> lock (labelMutex);
+            saveText = ok < (int) files.size() ? std::string ("Could not save here") : all ? std::string ("Saved all 8 dreams") : "Saved dream " + std::to_string (mpc::clamp (getInt (kVariation), 1, 8));
+            quiet (kSaveNote, (float) (hashText (saveText) % 1000));
+        }
+        quiet (kSaved, 1);
     }
 
     static void mkdirs (const std::string& path)
@@ -542,19 +663,24 @@ private:
 
     void handleMidiIn (mpc::ProcessContext& ctx, double ppq, double bps, bool playing)
     {
-        const int input = getInt (kInput);
+        const int from = getInt (kStart);
+        const bool keys = from == kStartKeys, drums = from == kStartDrums;
+        const bool pads = getBool (kPadsPick);
         for (int i = 0; i < ctx.numMidiEvents; ++i)
         {
             const auto& e = ctx.midi[i];
+            const int listening = captureState.load (std::memory_order_acquire);
+            const bool taking = (keys || drums) && (listening == 1 || listening == 2);
+            if (keys || drums) hearKey (e);
             const double at = ppq + e.sampleOffset * bps;
-            if (input == kInputPads && e.isNoteOn())
+            if (pads && ! taking && e.isNoteOn())
             {
                 const int k = e.data[1] - getInt (kPadBase);
-                if (k >= 0 && k < 8) { set (kVariation, (float) (k + 1)); bumpStatusRT(); }
+                if (k >= 0 && k < 8) { change (kVariation, (float) (k + 1)); bumpStatusRT(); }
                 else if (k == 8) dreamRequest.store (true);
                 else if (k == 9) evolveRequest.store (true);
             }
-            else if ((input == kInputKeys || input == kInputDrums) && playing)
+            else if (taking && playing)
             {
                 int st = captureState.load (std::memory_order_acquire);
                 if (st == 1 && e.isNoteOn())
@@ -562,7 +688,7 @@ private:
                     capStart = std::floor ((at + 0.1) / 4.0) * 4.0;    // a note played a hair early still starts its bar
                     const int barsSel = getInt (kBars);
                     capLen = (barsSel == 0 ? 4.0 : barsSel == 1 ? 4.0 : barsSel == 2 ? 8.0 : 16.0) * 4.0;
-                    capDrums = input == kInputDrums;
+                    capDrums = drums;
                     for (auto& o : openNote) o = -1;
                     capCount = 0; captureState.store (2); st = 2;
                 }
@@ -585,6 +711,18 @@ private:
             for (int k = 0; k < 128; ++k) if (openNote[k] >= 0) { capNotes[openNote[k]].d = std::max (0.03f, (float) capLen - capNotes[openNote[k]].t); openNote[k] = -1; }
             captureState.store (3, std::memory_order_release);   // the worker takes it from here
         }
+        const int st = captureState.load (std::memory_order_relaxed);
+        const int bars = (int) (capLen / 4.0);
+        quiet (kListen, st == 1 ? 100.0f : st >= 2 ? (float) (200 + bars * 20 + mpc::clamp ((int) ((ppq - capStart) / 4.0), 0, bars - 1)) : customSource.load() ? 1.0f : 0.0f);
+    }
+
+    // While START listens, the keys or pads you play sound through Daydream too.
+    void hearKey (const mpc::MidiEvent& e)
+    {
+        const bool drums = getInt (kStart) == kStartDrums;
+        const int st = captureState.load (std::memory_order_relaxed);
+        if (e.isNoteOn() && (st == 1 || st == 2) && getInt (kPlayback) != 2) synth.noteOn (drums ? dream::kDrums : dream::kChords, e.data[1] & 127, (float) e.data[2], drums ? 0.25 * sr : 20.0 * sr);
+        else if (e.isNoteOff() && ! drums) synth.release (dream::kChords, e.data[1] & 127);
     }
 
     void bumpStatusRT() { bumpStatus(); }      // only atomics: safe on the audio thread
@@ -672,7 +810,7 @@ private:
     double sr = 44100, freePpq = 0, lastPpq = -1;
     float outGain = 1;
     dream::Synth synth;
-    bool lastSounding = false; int lastSlot = -1, lastVar = -1;
+    bool lastSounding = false, lastRecording = false; int lastSlot = -1, lastVar = -1;
 
     PlaySet slots[kSlots];
     std::atomic<int> current { 0 }, inUse { 0 };
@@ -688,12 +826,16 @@ private:
     std::vector<std::string> midiFiles;
     std::string inFolder, outFolder;
     bool ready = false, applying = false;
-    bool prevBtn[5] = {};
+    std::atomic<bool> prevBtn[7] = {};
+    std::atomic<int64_t> lastTouch[7] = {};
+    int64_t tapGapMs = 250;
+    std::atomic<int> seen[kNumParams] = {};
+    std::atomic<bool> moved[kNumParams] = {}, running { false };
 
     // labels (labelMutex)
     std::mutex labelMutex;
     std::array<std::string, 8> varText, chordText;
-    std::string keyText, sourceText;
+    std::string keyText, sourceText, saveText, keyLine;
     std::atomic<uint32_t> labelHash { 0 };
 
     // capture (audio thread writes, worker reads after state == 3)
@@ -704,7 +846,7 @@ private:
     bool capDrums = false;
 
     std::atomic<bool> dreamRequest { false }, evolveRequest { false }, quit { false }, customSource { false };
-    std::thread worker;
+    std::thread worker, screen;
 };
 
 MPC_PLUGIN_ENTRY (Daydream)

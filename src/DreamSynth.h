@@ -64,6 +64,9 @@ public:
 
     void allOff() { for (auto& v : voices) if (v.active) v.releasing = true; }
 
+    // The key was lifted: only for notes played by hand (long gates), not the sequence's own.
+    void release (int role, int note) { for (auto& v : voices) if (v.active && ! v.releasing && v.role == role && v.note == note && v.gate > 5.0 * sr) v.releasing = true; }
+
     void render (float* L, float* R, int n)
     {
         for (auto& v : voices)

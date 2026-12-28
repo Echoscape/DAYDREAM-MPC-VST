@@ -27,61 +27,52 @@ MPC plugins can't send MIDI to other MPC tracks: the MPC ignores plugin MIDI out
 
 | Source | How |
 |---|---|
-| **Genre only** | The default: each genre's own chord progression, in a key picked by the seed (or set Key yourself) |
-| **A .mid file** | Put files in `<drive>/Daydream/MIDI In/` (sub-folders are fine), then turn the **Source** knob. Three starter loops ship with the plugin |
-| **Capture from the track** | Set **Input = Capture Keys**, press Play and play (or let the track's pattern play) into the Daydream track. The first note starts the capture at its bar. After **Bars** bars (4 when Bars = Source), that becomes the source. Single notes below about G2, and the low note under a chord, become bass. Chords stay chords, and other single notes become melody. **Capture Drums** replaces just the drum groove. Press **RECAPTURE** to grab again |
-| **Evolve** | Makes the selected variation the new source, so you can keep iterating |
+| **The style** | The default: each style's own chord progression, in a key picked by the seed (or set Key yourself) |
+| **A MIDI file** | Put files in `<drive>/Daydream/MIDI In/` (sub-folders are fine), tap **A MIDI FILE** and step through them. Three starter loops ship with the plugin |
+| **My keys / My drums** | Tap **MY KEYS** or **MY DRUMS**, press Play and play (or let the track's pattern play) into the Daydream track. You hear what you play; while it records, only the parts you are not playing stay on. The first note starts the capture at its bar, and after **Length** bars (4 when Length = Auto) it becomes the source. Single notes below about G2, and the low note under a chord, become bass. Chords stay chords, and other single notes become melody. MY DRUMS replaces just the drum groove. **START OVER** listens again |
+| **More like this** | Makes the selected dream the new source, so you can keep iterating |
 
-## Screens
 
-* **F1 DREAM:**
-  * 8 big variation pads. Tap one to switch, live.
-  * **DREAM**: 8 fresh takes, new seed.
-  * **EVOLVE**: the selected take becomes the source.
-  * **EXPORT**: the selected take, as `.mid`.
-  * **EXPORT ALL**: all 8.
-  * **RECAPTURE**: grab a new source from the track.
-  * The top line shows the take, genre, key and length, plus the chord row of the selected take.
-* **F2 SHAPE:** Genre, Source, Key, Bars, Wildness, Complexity, Swing, Humanize, Variation, Input, Pad Base, Playback, MIDI Out, Output.
-* **F3 PARTS:** each part set to Vary, Keep source or Off, plus its level.
+## Screens (1.1)
 
-Changing Genre, Key, Bars or any of the four amount knobs re-dreams the 8 takes with the same seed. Take 1 stays closest to the source, and later takes get wilder.
+* **DREAM:** 8 moons, one per variation. Moon 1 stays closest to the source, 8 is the wildest. **NEW DREAMS** makes 8 fresh takes, **MORE LIKE n** makes the selected one the source, **SAVE** and **SAVE ALL** write `.mid` files, and a line confirms it.
+* **STYLE:** ten styles, and Wild, Busy, Swing and Loose (Wildness, Complexity, Swing and Humanize in 1.0).
+* **START:** what the dreams grow from, plus Key and Length.
+* **MIX:** level and Change / Keep / Off for each part, and the volume.
+* **SETUP:** pads, First Pad, when Daydream plays, MIDI Out.
+
+Changing the style, key, length, any of the four sliders or a part's mode re-dreams the 8 takes with the same seed.
 
 ## Performing with the pads
 
-Set **Input = Pads**. Starting at **Pad Base** (default C1 = note 36):
-- the first 8 notes pick variations 1–8;
-- the 9th note = Dream;
-- the 10th note = Evolve.
+Turn on **PADS PICK DREAMS** in SETUP. Starting at **FIRST PAD** (default C1 = note 36), the first 8 notes pick dreams 1 to 8, the 9th makes new dreams and the 10th makes more like the selected one. If your pads start at a different note, change FIRST PAD (MPC pad 1 is often note 37). While START is listening to you, the pads play instead.
 
-If your pads start at a different note, change Pad Base (MPC pad 1 is often note 37).
+## Taps and redrawing on the MPC
 
-**Playback** options:
-- **With Transport** (default): plays only while the MPC plays.
-- **Always**: free-runs its own clock.
-- **Off**: silent, for when you only want the MIDI files.
+One tap can reach a plugin as two presses, and the MPC redraws a value the plugin changes itself only when told. So the action buttons ignore a second press within 250 ms, and a separate thread reports changed values. `tests/touch_test.cpp` checks both in simulation. Neither is confirmed on an MPC yet.
+
+## Projects from 1.0
+
+Parameter ids and order are unchanged, and new parameters are at the end. 1.0's Input parameter still exists: when a project or automation sets it, it is passed on to Start From or Pads Pick Dreams.
 
 ## Building
 
-Same as the other ECHOSCAPE plugins (Akai MPC Plugin SDK):
-
 ```bash
-cd mpc-plugin-builder-sdk
-python3 tools/build.py "path/to/Daydream" --target native --toolchain gcc   # once: writes build/params.json
-python3 "path/to/Daydream/skin/build_skins.py" --sdk .                      # writes skins/
-python3 tools/build.py "path/to/Daydream"                                   # full build (zig): arm32 + arm64 + output folder
+python3 <sdk>/tools/build.py . --target native   # writes build/params.json
+node skin/art/render.js                          # draws skin/images/ (not in git); needs Playwright
+python3 skin/build_skins.py                      # writes skins/
+python3 <sdk>/tools/build.py .                   # arm32 + arm64 + output folder
+python3 tools/make_zips.py                       # dist/
 ```
-
-Copy the output folder **`ECHOSCAPE - VST - Daydream`** into `VST2 Plugins` on the MPC drive, and load Daydream as a **plugin instrument** on a plugin track. The `Daydream/MIDI In` and `Daydream/MIDI Out` folders live at the top of the same drive. MIDI Out is created on your first export.
-
-If the MPC rejects the custom DREAM page, rebuild the skins with `--basic`.
 
 ### Files
 
 * `src/Daydream.cpp`: the plugin (parameters, pads/capture input, playback, export, state)
 * `src/DreamEngine.h`: the variation engine: MIDI read/write, analysis, the 10 genre presets, all generators (a C++ port of the web Daydream Engine)
 * `src/DreamSynth.h`: the built-in sounds
+* `skin/art/`: the artwork, drawn in code (fonts: Elsie Swash Caps and Titillium Web, SIL OFL)
 * `skin/build_skins.py`: the MPC touch UI
+* `tools/preview.py`: draws the pages from the built skin
 * `tools/make_demos.cpp`: writes the starter loops into `Content/MIDI`
 * `tests/engine_test.cpp`: every genre × wildness × 8 takes, MIDI round trip, analysis, parser fuzzing
 * `tests/plugin_test.cpp`: drives the plugin directly: captures Am–F–C–G from MIDI input, switches takes with a pad, exports, saves and restores
@@ -94,9 +85,10 @@ If the MPC rejects the custom DREAM page, rebuild the skins with `--basic`.
 * **Capture:** a played Am–F–C–G loop is read back as A minor, Am F C G, with the bass split out.
 * **Export:** writes valid `.mid` files.
 * **State restore:** a restored project regenerates identical takes.
+* **1.0 projects:** a project saved by a 1.0 build loads with every setting and the same chords (`tests/touch_test.cpp`).
 * AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer runs are clean.
 * CPU is about 1% of one desktop core. Please check the load on the MPC with a busy genre such as Hyperpop or French Touch.
 * **Not tested on hardware yet:**
-  * the pad buttons on the DREAM page;
+  * the 1.1 touch pages;
   * capture timing from a real MPC track;
   * that the plugin can write the `Daydream/MIDI Out` folder on the MPC's drive.
