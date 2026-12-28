@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 """build_skins.py - builds Daydream's MPC touch UI into ../skins/.
 
-  F1 DREAM  hand-written: 8 variation pads (tap to switch), Dream / Evolve / Export / Export All /
-            Recapture buttons, the status line and the chord row of the selected variation.
-  F2 SHAPE  genre, source, key, bars, wildness, complexity, swing, humanize, input, playback...
-  F3 PARTS  vary / keep / off and level for chords, bass, melody, arp and drums.
+  F1 DREAM  8 moons (tap to switch), New Dreams / More Like / Save / Save All
+  F2 STYLE  10 styles, and the Wild / Busy / Swing / Loose sliders
+  F3 START  what the dreams are built from: the style, your keys, your drums or a MIDI file; key and length
+  F4 MIX    a level and Change / Keep / Off for each part, and the volume
+  F5 SETUP  pads, playback and MIDI out
 
-Usage (after a native build so build/params.json exists):
-    python3 skin/build_skins.py --sdk /path/to/mpc-plugin-builder-sdk
+The pictures are drawn by art/pages.js (node skin/art/render.js) into images/, with their places in layout.json.
+
+Usage (after a native build, so build/params.json exists):
+    python3 skin/build_skins.py
 """
-import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
-
-DYNAMIC = {"Source", "Pad Base", "Status", "Chord Row"} | {"Var %d Name" % i for i in range(1, 9)}
-FN = {"DREAM": (0, 0), "SHAPE": (1, 0), "PARTS": (2, 0)}
-INK = (24, 32, 74)
-PAD_COLOURS = [(255, 93, 115), (255, 194, 61), (47, 107, 255), (24, 198, 166), (155, 123, 255), (255, 140, 66), (62, 200, 255), (255, 120, 200)]
+CREAM, SOFT, PEACH, INK = "fffff1da", "ffcfd5f5", "ffffd9a0", "ff16204a"
+TINTS = ["fff7b6c8", "ffb0e6cf", "ffa9d3f2", "ffc9b3f1"]
+ROLES = ["Chords", "Bass", "Melody", "Arp", "Drums"]
 
 # ---------------------------------------------------------------- order-preserving JSON
 # The MPC's skin parser reads keys in order and relies on duplicate "version" keys, so the
@@ -73,211 +71,238 @@ def O(*pairs):
 
 # ---------------------------------------------------------------- component helpers
 
-def bounds(x, y, w, h, focus="No", hide=False):
-    return O(("version", 1), ("acceptsHWFocus", focus), ("showWhenDataModelInvalid", "Hide" if hide else "Show"),
-             ("whenVisible", "Always"), ("boundsType", "Absolute"), ("bounds", "%d %d %d %d" % (x, y, w, h)))
+def bounds(x, y, w, h, focus="No", when=None, hide=False):
+    pairs = [("version", 2 if when else 1), ("acceptsHWFocus", focus), ("showWhenDataModelInvalid", "Hide" if hide else "Show"),
+             ("whenVisible", "Always"), ("boundsType", "Absolute"), ("bounds", "%d %d %d %d" % (x, y, w, h))]
+    if when:
+        pairs.append(("additionalInvalidatingHandles", list(when)))
+    return Obj(pairs)
 
 
-def entry(name, wtype, data, b, remap=None):
-    return O(("version", 2),
-             ("componentData", O(("version", 1), ("name", name), ("type", wtype), ("data", data))),
-             ("handle remapping", O(("version", 1), ("map", [O(("key", k), ("value", v)) for k, v in (remap or [])]))),
-             ("bounds", b))
+def entry(name, kind, data, b, handle=None):
+    remap = [O(("key", "Data"), ("value", handle))] if handle else []
+    return O(("version", 2), ("componentData", O(("version", 1), ("name", name), ("type", kind), ("data", data))),
+             ("handle remapping", O(("version", 1), ("map", remap))), ("bounds", b))
 
 
-def text_style(height, colour, just="horizontallyCentred verticallyCentred", style="SemiBold", case="Original"):
+def text_style(height, colour, just, style="Bold"):
     return O(("version", 1), ("font", O(("version", 1), ("name", "Titillium Web"), ("style", style), ("height", float(height)))),
-             ("colour", colour), ("justification", just), ("case", case))
+             ("colour", colour), ("justification", just), ("case", "Original"))
 
 
-def label_value(name, handle, x, y, w, h, height=22, colour="fff6eeff", just="horizontallyCentred verticallyCentred"):
-    return entry(name, "Label", O(("version", 1), ("textStyle", text_style(height, colour, just)), ("type", "Value"), ("handleName", handle)),
-                 bounds(x, y, w, h, hide=True))
+def background(colour="0"):
+    side = lambda: O(("version", 1), ("colour", colour), ("image", ""))
+    return O(("version", 1), ("focussed", side()), ("unfocussed", side()))
 
 
-def label_text(name, text, x, y, w, h, height=20, colour="ff8f7cab", just="left verticallyCentred"):
-    return entry(name, "Label", O(("version", 1), ("textStyle", text_style(height, colour, just, "Regular", "Upper Case")),
-                                  ("type", "Text"), ("handleName", "Invalid"), ("text", text)), bounds(x, y, w, h))
+def component(children, actions=(), colour="0", ignore=False):
+    return O(("version", 2), ("actions", list(actions)), ("backgroundData", background(colour)), ("ignoreMousePresses", ignore),
+             ("disableCoarseDataWheel", False), ("componentsData", children))
 
 
-def image(name, path, x, y, w, h):
-    return entry(name, "Image", O(("version", 2), ("imageType", "Regular"), ("colour", "0"), ("image", path)), bounds(x, y, w, h))
+def action(on, handler, extra=""):
+    return O(("version", 1), ("onAction", on), ("handler", handler), ("handleName", "Data"), ("additionalData", extra))
 
-# ---------------------------------------------------------------- images
 
-def make_images(out):
-    from PIL import Image, ImageDraw, ImageFont
+def overlay(kind, *extra):
+    lost = O(("version", 1), ("onAction", "Focus Lost"), ("handler", "Focus Lost"), ("handleName", "Focus Lost"), ("additionalData", ""))
+    first = 2 if kind == "KnobOverlay" else 1
+    data = O(("version", first), ("version", 1), ("actions", [lost]), *extra, ("handleName", "Data"))
+    return component([entry("overlay", kind, data, bounds(0, 0, 1280, 800))], colour="ff141d45", ignore=True)
 
-    def font(size):
-        try:
-            return ImageFont.load_default(size=size)
-        except TypeError:
-            return ImageFont.load_default()
 
-    # pastel daylight sky with drifting glyphs
-    W, H = 1280, 628
-    sky = Image.new("RGBA", (W, H))
-    top, mid, bot = (154, 216, 255), (207, 234, 255), (255, 225, 238)
-    px = sky.load()
-    for y in range(H):
-        t = y / (H - 1)
-        c = [int(top[i] + (mid[i] - top[i]) * min(1, t * 2)) if t < 0.5 else int(mid[i] + (bot[i] - mid[i]) * (t - 0.5) * 2) for i in range(3)]
-        for x in range(W):
-            px[x, y] = tuple(c) + (255,)
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    g = ImageDraw.Draw(glow)
-    for cx, cy, r in [(180, 90, 220), (1050, 200, 260), (640, 560, 300)]:
-        for k in range(r, 0, -12):
-            g.ellipse((cx - k, cy - k * 0.45, cx + k, cy + k * 0.45), fill=(255, 255, 255, int(14 * (1 - k / r)) + 2))
-    sky.alpha_composite(glow)
-    sky.save(os.path.join(out, "dream_bg.png"))
+def touch(overlay_name):
+    """Touching a control brings its Q-Links up; a double tap opens the big editor or the list."""
+    return [action("Mouse Down", "Q-Link"), action("Double Click", "Show Overlay", overlay_name), action("Enter Pressed", "Show Overlay", overlay_name)]
 
-    def chunky(w, h, fill, label, on, size=26, radius=18):
-        im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(im)
-        off = 0 if on else 5
-        d.rounded_rectangle((5, 5, w - 1, h - 1), radius, fill=INK + (255,))                 # offset shadow
-        d.rounded_rectangle((off, off, w - 6 + off, h - 6 + off), radius, fill=fill + (255,), outline=INK + (255,), width=4)
-        shine = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(shine).rounded_rectangle((off + 10, off + 8, w - 16 + off, off + (h - 6) // 2 - 2), radius - 6, fill=(255, 255, 255, 70 if on else 40))
-        im.alpha_composite(shine)
-        d = ImageDraw.Draw(im)
-        dark = sum(fill) / 3 > 150
-        d.text(((w - 6) // 2 + off, (h - 6) // 2 + off), label, fill=INK + (255,) if dark else (255, 255, 255, 255), font=font(size), anchor="mm")
-        return im
 
+def focus_ring(w, h):
+    e = entry("focus", "Focus", O(("version", 1), ("backgroundColour", "14ffffff"), ("outlineColour", "fffff1da"), ("backgroundInset", 4.0),
+                                  ("outlineThickness", 2.0)), bounds(0, 0, w, h))
+    setk(get(e, "bounds"), "whenVisible", "WhenFocussed")
+    return e
+
+
+def fader(pic, drag):
+    w, h = pic["w"], pic["h"]
+    knob = O(("version", 3), ("knobType", "FilmStrip"), ("filmStrip", pic["name"] + ".png"), ("numFrames", pic["frames"]), ("invert", False),
+             ("dragOrientation", drag), ("handleName", "Data"))
+    return component([focus_ring(w, h), entry("fader", "Knob", knob, bounds(0, 0, w, h))], touch("knob overlay"))
+
+
+def value_box(w, h, height, colour, overlay_name):
+    """A value on its own: drag it, or double-tap it."""
+    knob = O(("version", 4), ("knobType", "ValueSlider"), ("textStyle", text_style(height, colour, "horizontallyCentred verticallyCentred")),
+             ("dragOrientation", "Vertical"), ("handleName", "Data"))
+    return component([focus_ring(w, h), entry("value", "Knob", knob, bounds(0, 0, w, h))], touch(overlay_name))
+
+
+class Pages:
+    def __init__(self, params, layout):
+        self.index = {p["name"]: p["index"] for p in params}
+        self.pics = {p["name"]: p for p in layout}
+        self.defs = [("knob overlay", overlay("KnobOverlay", ("overlayType", "Knob With Header"), ("scaleType", "Linear"),
+                                              ("polarityType", "Unipolar"), ("showMinusSign", True))),
+                     ("menu overlay", overlay("MenuOverlay", ("withNumbers", False)))]
+        self.items = []
+
+    def p(self, name):
+        return "Parameter %d" % self.index[name]
+
+    def when(self, step, count, name):
+        return "IndexedEnabling/%d/%d/%s" % (step, count, self.p(name))
+
+    def picture(self, name, when=None):
+        q = self.pics[name]
+        self.items.append(entry(name, "Image", O(("version", 2), ("imageType", "Regular"), ("colour", "0"), ("image", name + ".png")),
+                                bounds(q["x"], q["y"], q["w"], q["h"], when=when)))
+
+    def follow(self, name, param):
+        """A picture strip that shows the frame of a parameter's step."""
+        q = self.pics[name]
+        self.items.append(entry(name, "Image", O(("version", 2), ("imageType", "FilmStrip"), ("colour", "0"), ("image", name + ".png"),
+                                                 ("numFrames", q["frames"]), ("handleName", self.p(param))), bounds(q["x"], q["y"], q["w"], q["h"])))
+
+    def pick(self, name, param, step, count, when=None):
+        """One choice of several."""
+        q = self.pics[name + "_off"]
+        self.items.append(entry(name, "Button", O(("version", 2), ("onImage", name + "_on.png"), ("offImage", name + "_off.png"), ("buttonId", step),
+                                                  ("numButtonsInGroup", count), ("handleName", self.p(param)), ("gestureBehaviour", "Instant")),
+                                bounds(q["x"], q["y"], q["w"], q["h"], when=when)))
+
+    def press(self, name, param, when=None):
+        """A button that acts once per tap."""
+        q = self.pics[name + "_off"]
+        self.items.append(entry(name, "Button", O(("version", 2), ("onImage", name + "_on.png"), ("offImage", name + "_off.png"), ("buttonId", 1),
+                                                  ("numButtonsInGroup", 2), ("handleName", "ResetOnGestureEnd/" + self.p(param)), ("gestureBehaviour", "Hold")),
+                                bounds(q["x"], q["y"], q["w"], q["h"], when=when)))
+
+    def slide(self, name, param, drag):
+        q = self.pics[name]
+        self.defs.append((name, fader(q, drag)))
+        self.items.append(entry(name, name, O(("version", 1), ("handleName", "Data")), bounds(q["x"], q["y"], q["w"], q["h"], "Yes"), self.p(param)))
+
+    def value(self, param, x, y, w, h, height, colour, just="horizontallyCentred verticallyCentred", style="Bold", when=None):
+        self.items.append(entry(param, "Label", O(("version", 1), ("textStyle", text_style(height, colour, just, style)), ("type", "Value"),
+                                                  ("handleName", self.p(param))), bounds(x, y, w, h, when=when, hide=True)))
+
+    def box(self, name, param, x, y, w, h, height, colour, overlay_name):
+        self.defs.append((name, value_box(w, h, height, colour, overlay_name)))
+        self.items.append(entry(name, name, O(("version", 1), ("handleName", "Data")), bounds(x, y, w, h, "Yes"), self.p(param)))
+
+    def tab(self, number, name):
+        root = component(self.items, colour="ff0e1838")
+        self.items = []
+        return O(("version", 1), ("tabName", name), ("fnKeyIndex", number), ("fnKeySubIndex", 0), ("componentDefinition", root), ("qlinkBoundsData", []))
+
+
+def tabs(g):
+    right, left = "right verticallyCentred", "left verticallyCentred"
+    # DREAM
+    g.picture("bg_dream")
+    g.follow("style_name", "Style")
+    g.value("Chord Row", 600, 14, 640, 60, 46, PEACH, right)
+    g.value("Key And Length", 600, 72, 640, 42, 36, SOFT, right, "SemiBold")
+    g.picture("dots", [g.when(0, 2, "Saved")])
+    g.value("Save Note", 300, 370, 830, 46, 42, PEACH, when=[g.when(1, 2, "Saved")])
     for i in range(8):
-        c = PAD_COLOURS[i]
-        chunky(184, 200, c, str(i + 1), True, 64, 26).save(os.path.join(out, "var%d_on.png" % (i + 1)))
-        chunky(184, 200, (255, 255, 255), str(i + 1), False, 60, 26).save(os.path.join(out, "var%d_off.png" % (i + 1)))
-    for name, colour in [("DREAM", (47, 107, 255)), ("EVOLVE", (255, 194, 61)), ("EXPORT", (255, 93, 115)), ("EXPORT ALL", (255, 93, 115)), ("RECAPTURE", (24, 198, 166))]:
-        key = name.lower().replace(" ", "_")
-        chunky(404, 70, colour, name, True, 28, 16).save(os.path.join(out, "btn_%s_on.png" % key))
-        chunky(404, 70, colour, name, False, 28, 16).save(os.path.join(out, "btn_%s_off.png" % key))
-
-# ---------------------------------------------------------------- DREAM page
-
-def dream_tab(params):
-    by_name = {p["name"]: p["index"] for p in params}
-    P = lambda name: "Parameter %d" % by_name[name]
-    ink = "ff18204a"
-    comps = [image("sky", "dream_bg.png", 0, 0, 1280, 628),
-             label_value("status", P("Status"), 24, 6, 620, 40, 26, ink, "left verticallyCentred"),
-             label_value("chords", P("Chord Row"), 650, 6, 610, 40, 24, "ffd8344f", "right verticallyCentred")]
-    x0, y0, cw, ch = 22, 58, 202, 282
+        g.pick("moon%d" % (i + 1), "Dream", i, 8)
+    g.press("new", "New Dreams")
     for i in range(8):
-        col, row = i % 4, i // 4
-        x, y = x0 + col * cw, y0 + row * ch
-        data = O(("version", 2), ("onImage", "var%d_on.png" % (i + 1)), ("offImage", "var%d_off.png" % (i + 1)),
-                 ("buttonId", i), ("numButtonsInGroup", 8), ("handleName", P("Variation")), ("gestureBehaviour", "Instant"))
-        comps.append(entry("var %d" % (i + 1), "Button", data, bounds(x, y, 184, 200)))
-        comps.append(label_value("var %d name" % (i + 1), P("Var %d Name" % (i + 1)), x - 6, y + 204, 196, 60, 16, ink, "horizontallyCentred top"))
-    bx, by = 846, 58
-    for j, (name, param) in enumerate([("dream", "Dream"), ("evolve", "Evolve"), ("export", "Export"), ("export_all", "Export All"), ("recapture", "Recapture")]):
-        data = O(("version", 2), ("onImage", "btn_%s_on.png" % name), ("offImage", "btn_%s_off.png" % name), ("buttonId", 1), ("numButtonsInGroup", 2),
-                 ("handleName", "ResetOnGestureEnd/" + P(param)), ("gestureBehaviour", "Hold"))
-        comps.append(entry("btn " + name, "Button", data, bounds(bx, by + j * 84, 404, 70)))
-    comps.append(label_text("hint", "Pads: Input = Pads, notes from Pad Base", 846, 482, 410, 28, 17, "ff4a557f"))
-    comps.append(label_text("src caption", "Source", 846, 516, 100, 30, 18, "ff4a557f"))
-    comps.append(label_value("src", P("Source"), 946, 516, 314, 30, 20, ink, "left verticallyCentred"))
-    comps.append(label_text("genre caption", "Genre", 846, 550, 100, 30, 18, "ff4a557f"))
-    comps.append(label_value("genre", P("Genre"), 946, 550, 314, 30, 20, ink, "left verticallyCentred"))
-    comps.append(label_text("input caption", "Input", 846, 584, 100, 30, 18, "ff4a557f"))
-    comps.append(label_value("input", P("Input"), 946, 584, 314, 30, 20, ink, "left verticallyCentred"))
-    root = O(("version", 2), ("actions", []),
-             ("backgroundData", O(("version", 1), ("focussed", O(("version", 1), ("colour", "ffcfeaff"), ("image", ""))),
-                                  ("unfocussed", O(("version", 1), ("colour", "ffcfeaff"), ("image", ""))))),
-             ("ignoreMousePresses", False), ("disableCoarseDataWheel", False), ("componentsData", comps))
-    return O(("version", 1), ("tabName", "DREAM"), ("fnKeyIndex", 0), ("fnKeySubIndex", 0),
-             ("componentDefinition", root), ("qlinkBoundsData", []))
+        g.press("more%d" % (i + 1), "More Like This", [g.when(i, 8, "Dream")])
+    g.press("save", "Save")
+    g.press("save_all", "Save All")
+    yield g.tab(0, "DREAM")
+    # STYLE
+    g.picture("bg_style")
+    for i in range(10):
+        g.pick("style%d" % i, "Style", i, 10)
+    for i, name in enumerate(["Wild", "Busy", "Swing", "Loose"]):
+        g.value(name, 24 + i * 310 + 150, 430, 126, 52, 46, TINTS[i], right)
+        g.slide("feel%d" % i, name, "Horizontal")
+    yield g.tab(1, "STYLE")
+    # START
+    g.picture("bg_start")
+    for i in range(4):
+        g.pick("start%d" % i, "Start From", i, 5)
+    frm = lambda i: g.when(i, 5, "Start From")
+    for i, say in enumerate(["style", "keys", "drums", "file", "dream"]):
+        g.picture("say_" + say, [frm(i)])
+    for i in (1, 2):
+        g.value("Listening", 54, 528, 330, 52, 38, TINTS[0], left, when=[frm(i)])
+        g.press("over", "Start Over", [frm(i)])
+    g.value("MIDI File", 54, 456, 560, 58, 44, TINTS[2], left, when=[frm(3)])
+    g.press("file_prev", "File Back", [frm(3)])
+    g.press("file_next", "File Next", [frm(3)])
+    g.box("key box", "Key", 652, 452, 286, 92, 76, "ffc9b3f1", "menu overlay")
+    for i in range(4):
+        g.pick("bars%d" % i, "Length", i, 4)
+    yield g.tab(2, "START")
+    # MIX
+    g.picture("bg_mix")
+    for i, role in enumerate(ROLES):
+        g.slide("level%d" % i, role + " Level", "Vertical")
+        g.value(role + " Level", 24 + i * 207, 346, 197, 44, 42, CREAM)
+        for j in range(3):
+            g.pick("part%d_%d" % (i, j), role + " Mode", j, 3)
+    g.slide("level5", "Volume", "Vertical")
+    g.value("Volume", 24 + 5 * 207, 544, 197, 44, 42, CREAM)
+    yield g.tab(3, "MIX")
+    # SETUP
+    g.picture("bg_setup")
+    for j in range(2):
+        g.pick("pads%d" % j, "Pads Pick Dreams", j, 2)
+        g.pick("midi%d" % j, "MIDI Out", j, 2)
+    for j in range(3):
+        g.pick("play%d" % j, "Play Sound", j, 3)
+    g.picture("pad_note")
+    g.box("pad box", "First Pad", 1024, 197, 206, 84, 44, INK, "knob overlay")
+    yield g.tab(4, "SETUP")
 
-# ---------------------------------------------------------------- ui.json for gen_ui
 
-def control(p):
-    if p["kind"] == "bool":
-        return {"param": p["name"], "widget": "switch"}
-    c = {"param": p["name"], "widget": "knob"}
-    if p["kind"] == "choice":
-        c["overlay"] = "menu"
-    return c
+# The Q-Links, top row of knobs first. On an MPC with four knobs the top row comes up first.
+QLINKS = [["Dream", "Style", "Wild", "Busy", "Swing", "Loose", "Key", "Length",
+           "Chords Level", "Bass Level", "Melody Level", "Arp Level", "Drums Level", "Volume"],
+          ["Wild", "Busy", "Swing", "Loose", "Style", "Dream"],
+          ["Start From", "MIDI File", "Key", "Length"],
+          ["Chords Level", "Bass Level", "Melody Level", "Arp Level", "Drums Level", "Volume", None, None,
+           "Chords Mode", "Bass Mode", "Melody Mode", "Arp Mode", "Drums Mode"],
+          ["Pads Pick Dreams", "First Pad", "Play Sound", "MIDI Out"]]
+KNOB_ORDER = [13, 14, 15, 16, 9, 10, 11, 12, 5, 6, 7, 8, 1, 2, 3, 4]
 
 
-def make_ui(params):
-    by = {p["name"]: p for p in params}
-    shape = ["Genre", "Source", "Key", "Bars", "Wildness", "Complexity", "Swing", "Humanize",
-             "Variation", "Input", "Pad Base", "Playback", "MIDI Out", "Output"]
-    roles = ["Chords", "Bass", "Melody", "Arp", "Drums"]
-    parts = [r + " Mode" for r in roles] + [r + " Level" for r in roles]
-    return {"kit": {"theme": "cyan", "accent": "ffff5d73"}, "qlinkGroups": "rows",
-            "pages": [{"name": "SHAPE", "controls": [control(by[n]) for n in shape]},
-                      {"name": "PARTS", "controls": [control(by[n]) for n in parts]}],
-            "style": {"background": "ff13305a", "text": "fff3f1ff", "muted": "ffb9c3ea"}}
+def knobs(index, names):
+    at = dict(zip(KNOB_ORDER, names))
+    return O(*[("Q-Link %d" % n, index[at[n]] if at.get(n) else -1) for n in range(1, 17)])
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--sdk", required=True, help="path to the MPC plugin builder SDK")
-    ap.add_argument("--basic", action="store_true", help="skip the DREAM page (fallback if the MPC rejects it)")
-    ap.add_argument("--out", default=os.path.join(PROJECT, "skins"), help="destination folder (default: skins/)")
-    args = ap.parse_args()
-
     params_path = os.path.join(PROJECT, "build", "params.json")
     if not os.path.exists(params_path):
         sys.exit("build/params.json not found: run  python tools/build.py <project> --target native  first")
-    data = json.load(open(params_path))
-    for p in data["params"]:
-        if p["name"] in DYNAMIC:
-            p["kind"], p["choices"] = "int", []
-    params = data["params"]
-
-    tmp = tempfile.mkdtemp()
-    patched = os.path.join(tmp, "params.json")
-    json.dump(data, open(patched, "w"))
-    ui_path = os.path.join(tmp, "ui.json")
-    json.dump(make_ui(params), open(ui_path, "w"), indent=1)
-    shutil.copy(ui_path, os.path.join(PROJECT, "ui.json"))
-    out = os.path.join(tmp, "skins")
-    subprocess.check_call([sys.executable, os.path.join(args.sdk, "tools", "gen_ui.py"), "--params", patched,
-                           "--ui", ui_path, "--out", out, "--kit-cache", os.path.join(tmp, "kit")])
-
-    tui_path, ql_path = os.path.join(out, "TUI.json"), os.path.join(out, "Q-Links.json")
-    tui = load_pairs(tui_path)
-    tabs = get(get(tui, "pageData"), "tabs")
-    names = [get(t, "tabName") for t in tabs]
-    if not args.basic:
-        tabs.insert(0, dream_tab(params))
-    shift = 0 if args.basic else 0
-    for t in tabs:
-        key, sub = FN[get(t, "tabName")]
-        if args.basic:
-            key -= 1
-        setk(t, "fnKeyIndex", key)
-        setk(t, "fnKeySubIndex", sub)
-    open(tui_path, "w").write(dump_pairs(tui) + "\n")
-
-    by_name = {p["name"]: p["index"] for p in params}
-    ql = load_pairs(ql_path)
-    mapping = get(get(ql, "Screen Mode Q-Links"), "map")
-    for m in mapping:
-        key, sub = FN[names[get(m, "Tab") - 1]]
-        if args.basic:
-            key -= 1
-        setk(m, "Tab", key + 1)
-        setk(m, "SubTab", sub + 1)
-    if not args.basic:
-        order = ["Variation", "Genre", "Wildness", "Complexity", "Swing", "Humanize", "Key", "Bars",
-                 "Chords Level", "Bass Level", "Melody Level", "Arp Level", "Drums Level", "Output", "Source", "Input"]
-        qlinks = O(*[("Q-Link %d" % (i + 1), by_name[order[i]]) for i in range(16)])
-        mapping.insert(0, O(("Tab", 1), ("SubTab", 1), ("Bank Direction", "RowTopDown"), ("Q-Links", qlinks)))
-    open(ql_path, "w").write(dump_pairs(ql) + "\n")
-
-    if not args.basic:
-        make_images(out)
-    dest = os.path.abspath(args.out)
-    if os.path.exists(dest):
-        shutil.rmtree(dest)
-    shutil.copytree(out, dest)
-    shutil.rmtree(tmp)
+    params = json.load(open(params_path))["params"]
+    layout = json.load(open(os.path.join(HERE, "layout.json")))
+    g = Pages(params, layout)
+    pages = list(tabs(g))
+    fixed = ["Style", "Key", "Length", "Play Sound", "Start From"] + [r + " Mode" for r in ROLES]
+    steps = {p["name"]: p["choices"] for p in params if p["name"] in fixed}
+    steps["Pads Pick Dreams"] = steps["MIDI Out"] = ["Off", "On"]
+    steps["Dream"] = [str(i) for i in range(1, 9)]
+    info = lambda: O(("version", 1), ("type", "CompleteDescription"))
+    tui = O(("pageData", O(("version", 1),
+                           ("componentDefinitions", O(("version", 2), ("importFiles", []),
+                                                      ("localComponentDefinitions", [O(("key", k), ("value", v)) for k, v in g.defs]))),
+                           ("replacementStrings", [O(("key", g.p(n)), ("value", steps[n])) for n in sorted(steps, key=g.index.get)]),
+                           ("info", info()), ("tabs", pages))))
+    ql = O(("version", 4), ("info", info()),
+           ("Screen Mode Q-Links", O(("version", 4), ("map", [O(("Tab", i + 1), ("SubTab", 1), ("Bank Direction", "RowTopDown"),
+                                                               ("Q-Links", knobs(g.index, n))) for i, n in enumerate(QLINKS)]))),
+           ("Program Mode Q-Links", knobs(g.index, QLINKS[0])))
+    dest = os.path.join(PROJECT, "skins")
+    shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(os.path.join(HERE, "images"), dest)
+    open(os.path.join(dest, "TUI.json"), "w").write(dump_pairs(tui) + "\n")
+    open(os.path.join(dest, "Q-Links.json"), "w").write(dump_pairs(ql) + "\n")
     print("skins written to", dest)
 
 

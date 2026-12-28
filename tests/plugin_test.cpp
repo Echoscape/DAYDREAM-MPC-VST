@@ -28,7 +28,7 @@ int main()
 {
     setenv ("MPC_PLUGIN_FOLDER", "/tmp/dd_plugfolder", 1);
     std::system ("mkdir -p /tmp/dd_plugfolder && rm -rf /tmp/dd_plugfolder/Daydream");
-    Daydream d; d.prepare (44100, 256);
+    Daydream d; d.prepare (44100, 256); d.tapGapMs = 0;
     double ppq = 0;
     // capture keys: Am - F - C - G whole-note chords + a bass note each bar, over 4 bars starting at bar 2
     d.set (kBars, 1.0f);                  // 4 bars
@@ -48,23 +48,52 @@ int main()
     std::string s; d.formatValue (kSource, d.get (kSource), s); std::printf ("source after capture: %s\n", s.c_str());
     d.formatValue (kChordLabel, 0, s); std::printf ("chord row: %s\n", s.c_str());
     d.formatValue (kStatus, 0, s); std::printf ("status: %s\n", s.c_str());
+    int bad = 0; auto check = [&] (bool ok, const char* what) { std::printf ("%s %s\n", ok ? "ok  " : "FAIL", what); bad += ! ok; };
+    check (d.getInt (kInput) == 0 && d.getInt (kStart) == kStartKeys, "1.0's Input = Capture Keys becomes Start From = My Keys");
+    d.formatValue (kListen, d.get (kListen), s); check (s.rfind ("Got it", 0) == 0, "listening line says it is done");
     // pads: note 36+5 -> variation 6
     d.set (kInput, (float) kInputPads);
     std::vector<mpc::MidiEvent> pads { note (ppq + 0.1, 41, 100) };
     run (d, ppq, 10, pads);
+    check (d.getInt (kVariation) == 6 && d.getBool (kPadsPick), "a pad picks a dream");
     std::printf ("variation after pad: %d\n", d.getInt (kVariation));
     // export all
     d.set (kExportAll, 1.0f); d.set (kExportAll, 0.0f);
     std::system ("ls /tmp/dd_plugfolder/Daydream/MIDI\\ Out | head -3; ls /tmp/dd_plugfolder/Daydream/MIDI\\ Out | wc -l");
     // state round trip into a fresh instance
     std::vector<uint8_t> st; d.saveExtraState (st);
-    Daydream e; e.prepare (44100, 256);
+    Daydream e; e.prepare (44100, 256); e.tapGapMs = 0;
     for (int i = 0; i < kNumParams; ++i) e.set (i, d.get (i));
     e.loadExtraState (st.data(), st.size());
     std::string a, b; d.formatValue (kChordLabel, 0, a); e.formatValue (kChordLabel, 0, b);
     std::printf ("restored chord row %s (%s)\n", b.c_str(), a == b ? "match" : "MISMATCH");
     // every genre x evolve x dream
     for (int g = 0; g < 10; ++g) { e.set (kGenre, (float) g); e.set (kEvolve, 1); e.set (kEvolve, 0); e.set (kDream, 1); e.set (kDream, 0); run (e, ppq, 50); }
-    std::puts ("ok");
-    return a == b ? 0 : 1;
+    check (a == b, "restored chord row");
+    check (e.getInt (kStart) == kStartDream, "More Like This sets Start From = A Dream");
+    d.formatValue (kSaveNote, 0, s); check (d.getBool (kSaved) && s == "Saved all 8 dreams", "save note");
+    d.set (kVariation, 2); check (! d.getBool (kSaved), "save note clears");
+    // START: files
+    { Daydream f; f.prepare (44100, 256); f.tapGapMs = 0; f.midiFiles = { "/nope/a.mid", "/nope/b.mid", "/nope/c.mid" };
+      f.set (kStart, kStartFile); check (f.getInt (kSource) == 1, "A MIDI File picks the first file");
+      f.set (kFilePrev, 1); f.set (kFilePrev, 0); check (f.getInt (kSource) == 3, "back wraps round");
+      f.set (kFileNext, 1); f.set (kFileNext, 0); check (f.getInt (kSource) == 1 && f.getInt (kStart) == kStartFile, "next wraps round");
+      f.set (kStart, kStartStyle); check (f.getInt (kSource) == 0 && ! f.source.valid, "The Style drops the file"); }
+    // hearing yourself, and the state of a 1.0 project
+    { Daydream f; f.prepare (44100, 256); f.tapGapMs = 0; double q = 0; f.set (kBars, 1); f.set (kStart, kStartKeys);
+      std::vector<mpc::MidiEvent> m { note (4.0, 60, 100), note (15.0, 60, 0) };
+      run (f, q, 420, m); f.formatValue (kListen, f.get (kListen), s); check (s == "Listening, bar 1 of 4" || s == "Listening, bar 2 of 4", s.c_str());
+      auto held = [&] { for (auto& v : f.synth.voices) if (v.active && ! v.releasing && v.role == 0 && v.note == 60 && v.gate > 5 * 44100) return true; return false; };
+      check (held(), "a held key sounds");
+      bool others = false; for (auto& v : f.synth.voices) others |= v.active && ! v.releasing && v.role != 4 && ! (v.role == 0 && v.note == 60);
+      check (! others, "only the dream's drums play along");
+      run (f, q, 900, m); check (! held(), "and stops when lifted");
+      run (f, q, 1200, m); std::this_thread::sleep_for (std::chrono::milliseconds (150)); check (f.source.valid, "captured");
+      std::vector<uint8_t> x; f.saveExtraState (x);
+      Daydream g; g.prepare (44100, 256); g.tapGapMs = 0; g.set (kInput, kInputKeys); g.set (kInput, 0); g.quiet (kStart, 0); g.loadExtraState (x.data(), x.size());
+      check (g.getInt (kStart) == kStartKeys && g.captureState.load() == 0, "a restored capture isn't listening again");
+      x.resize (x.size() - 12); Daydream h; h.prepare (44100, 256); h.tapGapMs = 0; h.loadExtraState (x.data(), x.size());
+      check (h.getInt (kStart) == kStartKeys, "a 1.0 project lights the right START card"); }
+    std::puts (bad ? "FAILED" : "ok");
+    return bad ? 1 : 0;
 }
