@@ -29,7 +29,12 @@ Play
   STYLE  Pick one of ten styles and set how wild, busy, swung and loose it is.
   START  Choose what the dreams grow from: the style, your keys, your drums or a MIDI file.
   MIX    Set each part's level, and let it Change, Keep it as you gave it, or turn it Off.
-  SETUP  Let the pads pick dreams, and other settings you rarely need.
+  PADS   For MPCe pads (MPC Live III and XL). Switch MPCe PADS on, and turn MPE on for the track too. Pads 1 to 8 pick
+         a dream, and the corner you strike plays it closer to your idea, wilder, sparser or busier.
+         HIT keeps the corner until the next pad. SLIDE follows your finger and lets go when you lift it.
+  SETUP  Press the PADS key again. Let ordinary pads pick dreams, and other settings you rarely need.
+  CABLES The mod matrix. Double-tap a circle to choose what moves, double-tap a square to choose what it moves, then
+         drag the thread between them to set how much. Every thread can be automated.
   Saved dreams go to Daydream/MIDI Out on the same drive. Put your own .mid files in Daydream/MIDI In.
 
 ECHOSCAPE - https://www.thumpermusic.us

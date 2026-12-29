@@ -4,7 +4,7 @@ import json, os, sys
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIN = os.path.join(ROOT, "skins")
+SKIN = os.environ.get("SKIN", os.path.join(ROOT, "skins"))      # SKIN=build/.../Plugin Skins shows the finished build
 page = json.load(open(os.path.join(SKIN, "TUI.json")))["pageData"]
 defs = {d["key"]: d["value"] for d in page["componentDefinitions"]["localComponentDefinitions"]}
 params = json.load(open(os.path.join(ROOT, "build", "params.json")))["params"]
@@ -30,6 +30,9 @@ def param(h, remap):
 
 def shown(b):
     for h in b.get("additionalInvalidatingHandles", []):
+        if h.startswith("NonZero/"):
+            if param(h[8:], {})[1]["default"] == 0: return False
+            continue
         _, i, n, h = h.split("/")
         if round(param(h, {})[1]["default"] * (int(n) - 1)) != int(i): return False
     return b["whenVisible"] == "Always"

@@ -35,7 +35,20 @@ public:
 
     void prepare (double sampleRate) { sr = sampleRate; reset(); }
     void reset() { for (auto& v : voices) v.active = false; bassVoice = -1; }
-    void setLevels (const float* lv) { for (int i = 0; i < 5; ++i) level[i] = lv[i]; }
+    void setLevels (const float* lv) { for (int i = 0; i < 5; ++i) { level[i] = lv[i]; levelStep[i] = 0; } }
+
+    // Mod matrix, once per control step of n samples: levels glide to lv, pitch (semitones) and brightness (-1..1, in
+    // steps of three octaves) act on everything but the drums. clearMods() gives back the plain sound.
+    void setMods (const float* lv, float semitones, float bright, int n)
+    {
+        for (int i = 0; i < 5; ++i) { levelStep[i] = (lv[i] - level[i]) / (float) n; }
+        pitchMod = std::pow (2.0, semitones / 12.0);
+        const float k = std::pow (2.0f, 3.0f * bright);
+        brightOn = std::fabs (bright) > 1e-4f;
+        static const double hzOf[4] = { 2600, 1000, 3400, 3000 };
+        if (brightOn) for (int i = 0; i < 4; ++i) roleLp[i] = std::min (0.98f, coef (hzOf[i] * k));
+    }
+    void clearMods() { pitchMod = 1; brightOn = false; }
 
     // role 0 chords, 1 bass, 2 melody, 3 arp, 4 drums. durSamples = gate length.
     void noteOn (int role, int note, float vel, double durSamples)
@@ -72,14 +85,15 @@ public:
         for (auto& v : voices)
         {
             if (! v.active) continue;
-            const float lvl = level[v.role];
+            const float lvl0 = level[v.role], dl = levelStep[v.role];
             for (int i = 0; i < n; ++i)
             {
-                const float s = tick (v) * lvl;
+                const float s = tick (v) * (lvl0 + dl * (float) i);
                 L[i] += s * v.panL; R[i] += s * v.panR;
                 if (! v.active) break;
             }
         }
+        for (int i = 0; i < 5; ++i) level[i] += levelStep[i] * (float) n;
     }
 
 private:
@@ -132,7 +146,7 @@ private:
         else { v.env -= v.rel; if (v.env <= 0) { v.active = false; return 0; } }
         if (v.role == 3) v.env *= v.decay;
         if (v.glide != 1.0) { v.freq *= v.glide; if ((v.glide > 1 && v.freq >= v.target) || (v.glide < 1 && v.freq <= v.target)) { v.freq = v.target; v.glide = 1; } }
-        const double dt = v.freq / sr;
+        const double dt = v.freq * pitchMod / sr;
         float s = 0;
         switch (v.role)
         {
@@ -165,8 +179,9 @@ private:
                 s = tri + sq * 0.5f; break;
             }
         }
-        v.z1 += v.lp * (s - v.z1);
-        v.z2 += v.lp * (v.z1 - v.z2);
+        const float lp = brightOn ? roleLp[v.role] : v.lp;
+        v.z1 += lp * (s - v.z1);
+        v.z2 += lp * (v.z1 - v.z2);
         return v.z2 * v.env * v.peak * v.vel;
     }
 
@@ -196,7 +211,8 @@ private:
     double sr = 44100;
     Voice voices[kVoices];
     int bassVoice = -1;
-    float level[5] = { 0.8f, 0.8f, 0.8f, 0.8f, 0.8f };
+    float level[5] = { 0.8f, 0.8f, 0.8f, 0.8f, 0.8f }, levelStep[5] = {}, roleLp[4] = {};
+    double pitchMod = 1; bool brightOn = false;
     uint32_t seed = 0x12345678u;
 };
 } // namespace dream

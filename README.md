@@ -8,10 +8,25 @@ Daydream: genre-flavoured MIDI variations (chords, bass, melody, arp, drums) of 
 |---|---|
 | ![STYLE](previews/Daydream_STYLE.png) | ![START](previews/Daydream_START.png) |
 | ![MIX](previews/Daydream_MIX.png) | ![SETUP](previews/Daydream_SETUP.png) |
+| ![PADS](previews/Daydream_PADS.png) | ![CABLES](previews/Daydream_CABLES.png) |
+
+## New in 1.2
+
+**PADS**, for MPCe pads (MPC Live III and XL). Switch MPCe PADS on, and turn MPE on for the track. Pads 1 to 8 pick a
+dream, and the corner you strike plays it closer to your idea, wilder, sparser or busier. Double-tap a corner to give it
+another job, such as No Drums. HIT keeps the corner until the next pad; SLIDE follows your finger. Save and More Like This
+use the version you hear.
+
+**CABLES**, the mod matrix. Six cables run from an LFO, the loop position, the kick drum, pad pressure or the mod wheel to
+the dream itself, a part's level, brightness, pitch or note length. Every cable amount can be automated.
+
+With the pads off and no cables plugged in, 1.2 sounds exactly like 1.1 (`tests/pads_test.cpp`).
 
 ## Downloads
 
-**Version 1.1.0, the new night-sky interface** (not yet tested on MPC hardware)
+**Version 1.2.0** is a test version: checked in simulation only, not yet on an MPC, so it has no download here yet.
+
+**Version 1.1.0, the new night-sky interface** (tried on an MPC Live III; the 32-bit build has not been run on hardware)
 
 - [`ECHOSCAPE-Daydream-v1.1.0-MPC-Gen1.zip`](dist/ECHOSCAPE-Daydream-v1.1.0-MPC-Gen1.zip): MPC Live, Live II, One, One+, X, X SE, Key 61/37, Force (32-bit)
 - [`ECHOSCAPE-Daydream-v1.1.0-MPC-Gen2.zip`](dist/ECHOSCAPE-Daydream-v1.1.0-MPC-Gen2.zip): MPC Live III, MPC XL and later (64-bit)
@@ -35,7 +50,7 @@ Each zip also has an INSTALL.txt.
 
 ## Source
 
-Full MPC Plugin SDK project: `src/` (engine and plugin), `skin/` (artwork and skin builder), `skins/` (built skin), `plugin.json`, plus the original notes in `PLUGIN-NOTES.md`. Build with `python3 tools/build.py "plugins/Daydream" --target all` from the SDK.
+Full MPC Plugin SDK project: `src/` (engine and plugin), `skin/` (artwork and skin builder), `skins/` (built skin), `plugin.json`, plus the original notes in `PLUGIN-NOTES.md`. Put it in `plugins/Daydream` of the MPC Plugin SDK 1.2 or later and run `./release.sh`.
 
 *Screens above are drawn from the skin by `tools/preview.py`, not photographed on an MPC.*
 
