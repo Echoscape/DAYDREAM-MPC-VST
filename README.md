@@ -24,12 +24,12 @@ With the pads off and no cables plugged in, 1.2 sounds exactly like 1.1 (`tests/
 
 ## Downloads
 
-**Version 1.2.0** is a test version: checked in simulation only, not yet on an MPC, so it has no download here yet.
+**Version 1.2.0, MPCe pads and mod matrix** (tested on an MPC Live III; the 32-bit Gen1 build has not been run on hardware)
 
-**Version 1.1.0, the new night-sky interface** (tried on an MPC Live III; the 32-bit build has not been run on hardware)
+- [`ECHOSCAPE-Daydream-v1.2.0-MPC-Gen1.zip`](dist/ECHOSCAPE-Daydream-v1.2.0-MPC-Gen1.zip): MPC Live, Live II, One, One+, X, X SE, Key 61/37, Force (32-bit)
+- [`ECHOSCAPE-Daydream-v1.2.0-MPC-Gen2.zip`](dist/ECHOSCAPE-Daydream-v1.2.0-MPC-Gen2.zip): MPC Live III, MPC XL and later (64-bit)
 
-- [`ECHOSCAPE-Daydream-v1.1.0-MPC-Gen1.zip`](dist/ECHOSCAPE-Daydream-v1.1.0-MPC-Gen1.zip): MPC Live, Live II, One, One+, X, X SE, Key 61/37, Force (32-bit)
-- [`ECHOSCAPE-Daydream-v1.1.0-MPC-Gen2.zip`](dist/ECHOSCAPE-Daydream-v1.1.0-MPC-Gen2.zip): MPC Live III, MPC XL and later (64-bit)
+**Version 1.1.0, the night-sky interface**: [`MPC-Gen1`](dist/ECHOSCAPE-Daydream-v1.1.0-MPC-Gen1.zip) and [`MPC-Gen2`](dist/ECHOSCAPE-Daydream-v1.1.0-MPC-Gen2.zip)
 
 **Version 1.0.0** (Windows, and the earlier MPC builds)
 
