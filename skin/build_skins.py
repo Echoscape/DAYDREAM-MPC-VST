@@ -5,7 +5,8 @@
   F2 STYLE  10 styles, and the Wild / Busy / Swing / Loose sliders
   F3 START  what the dreams are built from: the style, your keys, your drums or a MIDI file; key and length
   F4 MIX    a level and Change / Keep / Off for each part, and the volume
-  F5 SETUP  pads, playback and MIDI out
+  F5 PADS   the four corners of an MPCe pad; F5 again: SETUP  pads, playback and MIDI out
+  F6 CABLES the mod matrix: six patch cables and two LFOs
 
 The pictures are drawn by art/pages.js (node skin/art/render.js) into images/, with their places in layout.json.
 
@@ -123,11 +124,11 @@ def focus_ring(w, h):
     return e
 
 
-def fader(pic, drag):
+def fader(pic, drag, overlay_name="knob overlay"):
     w, h = pic["w"], pic["h"]
     knob = O(("version", 3), ("knobType", "FilmStrip"), ("filmStrip", pic["name"] + ".png"), ("numFrames", pic["frames"]), ("invert", False),
              ("dragOrientation", drag), ("handleName", "Data"))
-    return component([focus_ring(w, h), entry("fader", "Knob", knob, bounds(0, 0, w, h))], touch("knob overlay"))
+    return component([focus_ring(w, h), entry("fader", "Knob", knob, bounds(0, 0, w, h))], touch(overlay_name))
 
 
 def value_box(w, h, height, colour, overlay_name):
@@ -143,6 +144,8 @@ class Pages:
         self.pics = {p["name"]: p for p in layout}
         self.defs = [("knob overlay", overlay("KnobOverlay", ("overlayType", "Knob With Header"), ("scaleType", "Linear"),
                                               ("polarityType", "Unipolar"), ("showMinusSign", True))),
+                     ("bipolar overlay", overlay("KnobOverlay", ("overlayType", "Knob With Header"), ("scaleType", "Linear"),
+                                                 ("polarityType", "Bipolar"), ("showMinusSign", True))),
                      ("menu overlay", overlay("MenuOverlay", ("withNumbers", False)))]
         self.items = []
 
@@ -177,6 +180,16 @@ class Pages:
                                                   ("numButtonsInGroup", 2), ("handleName", "ResetOnGestureEnd/" + self.p(param)), ("gestureBehaviour", "Hold")),
                                 bounds(q["x"], q["y"], q["w"], q["h"], when=when)))
 
+    def nonzero(self, *names):
+        return ["NonZero/" + self.p(n) for n in names]
+
+    def strip(self, name, param, x, y, drag="Vertical", overlay_name="menu overlay", when=None):
+        """A picture strip used as a control, any number of times."""
+        q = self.pics[name]
+        if name not in [n for n, _ in self.defs]:
+            self.defs.append((name, fader(q, drag, overlay_name)))
+        self.items.append(entry(param, name, O(("version", 1), ("handleName", "Data")), bounds(x, y, q["w"], q["h"], "Yes", when=when, hide=bool(when)), self.p(param)))
+
     def slide(self, name, param, drag):
         q = self.pics[name]
         self.defs.append((name, fader(q, drag)))
@@ -190,10 +203,10 @@ class Pages:
         self.defs.append((name, value_box(w, h, height, colour, overlay_name)))
         self.items.append(entry(name, name, O(("version", 1), ("handleName", "Data")), bounds(x, y, w, h, "Yes"), self.p(param)))
 
-    def tab(self, number, name):
+    def tab(self, number, name, sub=0):
         root = component(self.items, colour="ff0e1838")
         self.items = []
-        return O(("version", 1), ("tabName", name), ("fnKeyIndex", number), ("fnKeySubIndex", 0), ("componentDefinition", root), ("qlinkBoundsData", []))
+        return O(("version", 1), ("tabName", name), ("fnKeyIndex", number), ("fnKeySubIndex", sub), ("componentDefinition", root), ("qlinkBoundsData", []))
 
 
 def tabs(g):
@@ -205,6 +218,8 @@ def tabs(g):
     g.value("Key And Length", 600, 72, 640, 42, 36, SOFT, right, "SemiBold")
     g.picture("dots", [g.when(0, 2, "Saved")])
     g.value("Save Note", 300, 370, 830, 46, 42, PEACH, when=[g.when(1, 2, "Saved")])
+    for i in range(8):
+        g.picture("now%d" % (i + 1), [g.when(i + 1, 9, "Now Playing")])
     for i in range(8):
         g.pick("moon%d" % (i + 1), "Dream", i, 8)
     g.press("new", "New Dreams")
@@ -248,6 +263,18 @@ def tabs(g):
     g.slide("level5", "Volume", "Vertical")
     g.value("Volume", 24 + 5 * 207, 544, 197, 44, 42, CREAM)
     yield g.tab(3, "MIX")
+    # PADS
+    g.picture("bg_pads")
+    g.follow("pad", "Pad Corner")
+    for i, corner in enumerate(["Top Left", "Top Right", "Low Left", "Low Right"]):
+        q = g.pics["corner%d" % i]
+        g.strip("corner%d" % i, corner, q["x"], q["y"])
+    for x, name in [(196, "Pad X"), (406, "Pad Y"), (568, "Pad Press")]:
+        g.value(name, x, 548, 86, 50, 36, CREAM, left)
+    for j in range(2):
+        g.pick("pads_on%d" % j, "MPCe Pads", j, 2)
+        g.pick("padstyle%d" % j, "Pad Style", j, 2)
+    yield g.tab(4, "PADS")
     # SETUP
     g.picture("bg_setup")
     for j in range(2):
@@ -257,17 +284,36 @@ def tabs(g):
         g.pick("play%d" % j, "Play Sound", j, 3)
     g.picture("pad_note")
     g.box("pad box", "First Pad", 1024, 197, 206, 84, 44, INK, "knob overlay")
-    yield g.tab(4, "SETUP")
+    yield g.tab(4, "SETUP", 1)
+    # CABLES
+    g.picture("bg_cables")
+    for i in range(6):
+        x, y = [24, 646][i // 3], [14, 166, 318][i % 3]
+        frm, to, amount = ("Cable %d %s" % (i + 1, k) for k in ("From", "To", "Amount"))
+        both = g.nonzero(frm, to)
+        g.strip("from", frm, x + 16, y + 6)
+        g.strip("cable", amount, x + 133, y + 12, "Horizontal", "bipolar overlay", both)
+        g.strip("to", to, x + 498, y + 6)
+        g.value(frm, x + 20, y + 98, 220, 40, 36, SOFT, left)
+        g.value(to, x + 370, y + 98, 220, 40, 36, SOFT, right)
+        g.value(amount, x + 240, y + 98, 130, 40, 38, PEACH, when=both)
+    for i, name in enumerate(["LFO 1 Shape", "LFO 1 Rate", "LFO 2 Shape", "LFO 2 Rate"]):
+        g.box("lfo%d" % i, name, 24 + i * 311 + 12, 526, 275, 76, 58, TINTS[i // 2 * 2], "menu overlay")
+    yield g.tab(5, "CABLES")
 
 
 # The Q-Links, top row of knobs first. On an MPC with four knobs the top row comes up first.
+CABLE_KNOBS = [n for i in (1, 2, 3) for n in ("Cable %d From" % i, "Cable %d Amount" % i, "Cable %d From" % (i + 3), "Cable %d Amount" % (i + 3))]
 QLINKS = [["Dream", "Style", "Wild", "Busy", "Swing", "Loose", "Key", "Length",
            "Chords Level", "Bass Level", "Melody Level", "Arp Level", "Drums Level", "Volume"],
           ["Wild", "Busy", "Swing", "Loose", "Style", "Dream"],
           ["Start From", "MIDI File", "Key", "Length"],
           ["Chords Level", "Bass Level", "Melody Level", "Arp Level", "Drums Level", "Volume", None, None,
            "Chords Mode", "Bass Mode", "Melody Mode", "Arp Mode", "Drums Mode"],
-          ["Pads Pick Dreams", "First Pad", "Play Sound", "MIDI Out"]]
+          ["MPCe Pads", "Pad Style", "Dream", "Volume", "Top Left", "Top Right", "Low Left", "Low Right"],
+          ["Pads Pick Dreams", "First Pad", "Play Sound", "MIDI Out"],
+          CABLE_KNOBS + ["LFO 1 Shape", "LFO 1 Rate", "LFO 2 Shape", "LFO 2 Rate"]]
+KEYS = [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (5, 2), (6, 1)]      # the function key and press of each page above
 KNOB_ORDER = [13, 14, 15, 16, 9, 10, 11, 12, 5, 6, 7, 8, 1, 2, 3, 4]
 
 
@@ -284,9 +330,13 @@ def main():
     layout = json.load(open(os.path.join(HERE, "layout.json")))
     g = Pages(params, layout)
     pages = list(tabs(g))
-    fixed = ["Style", "Key", "Length", "Play Sound", "Start From"] + [r + " Mode" for r in ROLES]
+    LISTS = [n % i for i in range(1, 7) for n in ("Cable %d From", "Cable %d To")] + [n % i for i in (1, 2) for n in ("LFO %d Shape", "LFO %d Rate")]
+    fixed = ["Style", "Key", "Length", "Play Sound", "Start From", "Pad Style", "Top Left", "Top Right", "Low Left", "Low Right"] + LISTS + [r + " Mode" for r in ROLES]
     steps = {p["name"]: p["choices"] for p in params if p["name"] in fixed}
-    steps["Pads Pick Dreams"] = steps["MIDI Out"] = ["Off", "On"]
+    steps["Pads Pick Dreams"] = steps["MIDI Out"] = steps["MPCe Pads"] = ["Off", "On"]
+    steps["Start From"] = ["The Style", "My Keys", "My Drums", "A MIDI File", "A Dream"]      # params.json can't list these: trying them out starts things
+    for name in ("New Dreams", "More Like This", "Save", "Save All", "Start Over", "File Back", "File Next"):
+        steps[name] = ["Off", "On"]
     steps["Dream"] = [str(i) for i in range(1, 9)]
     info = lambda: O(("version", 1), ("type", "CompleteDescription"))
     tui = O(("pageData", O(("version", 1),
@@ -295,7 +345,7 @@ def main():
                            ("replacementStrings", [O(("key", g.p(n)), ("value", steps[n])) for n in sorted(steps, key=g.index.get)]),
                            ("info", info()), ("tabs", pages))))
     ql = O(("version", 4), ("info", info()),
-           ("Screen Mode Q-Links", O(("version", 4), ("map", [O(("Tab", i + 1), ("SubTab", 1), ("Bank Direction", "RowTopDown"),
+           ("Screen Mode Q-Links", O(("version", 4), ("map", [O(("Tab", KEYS[i][0]), ("SubTab", KEYS[i][1]), ("Bank Direction", "RowTopDown"),
                                                                ("Q-Links", knobs(g.index, n))) for i, n in enumerate(QLINKS)]))),
            ("Program Mode Q-Links", knobs(g.index, QLINKS[0])))
     dest = os.path.join(PROJECT, "skins")

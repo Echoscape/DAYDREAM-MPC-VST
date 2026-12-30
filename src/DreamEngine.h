@@ -885,4 +885,89 @@ inline Variation makeVariation (const Source* src, const Preset& P, const Option
     for (size_t i = 0; i < descs.size() && i < 4; ++i) v.desc += (i ? " | " : "") + descs[i];
     return v;
 }
+
+// ---------------------------------------------------------------- the same dream, thinner or fuller (pad corners)
+// Both keep the dream recognisable: the same chords, key and groove. Parts set to Keep are left as they were given.
+inline bool onGrid (float t, float grid) { const float x = t / grid; return std::fabs (x - std::round (x)) * grid < 0.09f; }   // allows for swing and looseness
+
+inline Variation thinner (Variation v, const std::array<int, kNumRoles>& modes)
+{
+    for (auto& part : v.parts)
+    {
+        if (modes[(size_t) part.role] == kKeep) continue;
+        std::vector<Note> ns = part.notes, out;
+        std::sort (ns.begin(), ns.end(), [] (const Note& a, const Note& b) { return a.t < b.t; });
+        if (part.role == kChords)                                // one chord a bar (or where the chord changes), held
+        {
+            int bar = -1; const Chord* last = nullptr; float at = -9;
+            for (auto n : ns)
+            {
+                const Chord& c = chordAt (v.chords, n.t + 0.05f); const int b = (int) ((n.t + 0.05f) / 4);
+                if (n.t - at > 0.06f) { if (b == bar && &c == last) continue; bar = b; last = &c; at = n.t; }
+                n.d = std::max (n.d, std::min (c.start + c.len, (float) (b + 1) * 4) - n.t - 0.08f);
+                out.push_back (n);
+            }
+        }
+        else if (part.role == kArp) { for (size_t i = 0; i < ns.size(); i += 2) out.push_back (ns[i]); }
+        else if (part.role == kDrums)
+        {
+            for (auto& n : ns)
+            {
+                const bool hat = n.p == kHat || n.p == kOpenHat || n.p == 44;
+                if (n.p == kPerc || (n.p == kSnare && n.v < 60) || (hat && ! onGrid (n.t, 1) && ! (n.p == kOpenHat))) continue;
+                out.push_back (n);
+            }
+        }
+        else                                                     // bass and melody: the first note of each bar and the ones on the beat
+        {
+            int bar = -1; const float grid = part.role == kBass ? 2.0f : 1.0f;
+            for (auto& n : ns) { const int b = (int) ((n.t + 0.05f) / 4); if (b == bar && ! onGrid (n.t, grid)) continue; bar = b; out.push_back (n); }
+        }
+        if (! out.empty()) part.notes = std::move (out);
+    }
+    return v;
+}
+
+inline Variation fuller (Variation v, const std::array<int, kNumRoles>& modes)
+{
+    const auto scale = scaleOf (v.key); const float total = (float) v.bars * 4;
+    for (auto& part : v.parts)
+    {
+        if (modes[(size_t) part.role] == kKeep) continue;
+        std::vector<Note>& ns = part.notes;
+        std::sort (ns.begin(), ns.end(), [] (const Note& a, const Note& b) { return a.t < b.t; });
+        std::vector<Note> more; const size_t count = ns.size();
+        for (size_t i = 0; i < count; ++i)
+        {
+            Note& n = ns[i];
+            const float gap = (i + 1 < count ? ns[i + 1].t : total) - n.t;
+            if (part.role == kChords && n.d >= 0.9f)             // hit long chords again halfway
+            { const float h = std::round (n.d * 2) / 4; Note b = n; b.t += h; b.d = (n.d - h) * 0.95f; b.v *= 0.8f; n.d = h * 0.95f; if (b.d > 0.1f) more.push_back (b); }
+            else if (part.role == kBass && n.d >= 0.45f)         // octave bounce
+            { Note b = n; b.t += n.d / 2; b.d = n.d * 0.45f; b.p += 12; b.v *= 0.85f; n.d *= 0.47f; more.push_back (b); }
+            else if (part.role == kMelody && gap >= 0.45f)       // a step on the way to the next note
+            {
+                Note b = n; b.t = n.t + std::max (0.25f, std::round (gap * 2) / 4); b.d = 0.2f; b.v *= 0.82f;
+                const int to = i + 1 < count ? ns[i + 1].p : n.p; b.p = stepScale (n.p, to < n.p ? -1 : 1, scale);
+                if (onGrid (b.t, 1)) b.p = nearestIn (b.p, chordPcs (chordAt (v.chords, b.t)));
+                n.d = std::min (n.d, (b.t - n.t) * 0.95f); if (b.t < total) more.push_back (b);
+            }
+            else if (part.role == kArp && gap >= 0.16f && (gap > 0.3f || i % 4 == 3))
+            { Note b = n; b.t += gap / 2; b.d = std::min (n.d, gap * 0.4f); b.p += 12; b.v *= 0.75f; n.d = std::min (n.d, gap * 0.45f); if (b.p < 108) more.push_back (b); }
+        }
+        if (part.role == kDrums)
+        {
+            auto has = [&] (float t) { for (auto& n : ns) if ((n.p == kHat || n.p == kOpenHat || n.p == 44) && std::fabs (n.t - t) < 0.1f) return true; return false; };
+            for (int s = 0; s < v.bars * 16; ++s) if (! has ((float) s / 4)) more.push_back ({ (float) s / 4, 0.1f, kHat, (float) (s % 2 ? 50 : 62), 9 });
+            for (int b = 0; b < v.bars; ++b)
+            {
+                more.push_back ({ (float) b * 4 + 2.75f, 0.1f, kSnare, 44, 9 });
+                for (int q = 0; q < 3; ++q) more.push_back ({ (float) b * 4 + 3.75f + (float) (q + 1) / 16, 0.05f, kHat, (float) (54 + q * 9), 9 });
+            }
+        }
+        ns.insert (ns.end(), more.begin(), more.end());
+        std::sort (ns.begin(), ns.end(), [] (const Note& a, const Note& b) { return a.t < b.t; });
+    }
+    return v;
+}
 } // namespace dream

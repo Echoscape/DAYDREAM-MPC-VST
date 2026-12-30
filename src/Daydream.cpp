@@ -9,12 +9,19 @@
 // to drop onto MPC tracks. (The MPC ignores plugin MIDI output today; MIDI Out is there for
 // hosts and firmware that pass it on.)
 //
+// MPCe PADS (1.2, MPC Live III and XL, off by default): pads 1 to 8 pick a dream and the corner you strike changes it:
+//   closer to your idea, wilder, sparser or busier. The position arrives as MPE (bend and CC 74 on the note's own channel),
+//   so the track's MPE must be on too. Without a position a pad plays the plain dream.
+// CABLES (1.2): a mod matrix of six patch cables. With no cable plugged in and the pads off, 1.2 plays exactly like 1.1.
+//
 // Threads: variations are generated on the host's parameter thread (or a small worker for pad
 // and capture requests) and handed to the audio thread through a lock-free slot ring.
 
 #include "mpc_plugin.h"
 #include "DreamEngine.h"
 #include "DreamSynth.h"
+#include "dsp/mpe.h"
+#include "mpce_pads.h"
 
 #include <atomic>
 #include <chrono>
@@ -33,8 +40,42 @@ enum P
     kLvlChords, kLvlBass, kLvlMelody, kLvlArp, kLvlDrums,
     kPlayback, kMidiOut, kStatus, kChordLabel, kVarLabel1,
     // added in 1.1 (new parameters go at the end, so older projects keep loading)
-    kStart = kVarLabel1 + 8, kPadsPick, kFilePrev, kFileNext, kListen, kKeyLine, kSaveNote, kSaved, kNumParams
+    kStart = kVarLabel1 + 8, kPadsPick, kFilePrev, kFileNext, kListen, kKeyLine, kSaveNote, kSaved,
+    // added in 1.2 (the MPE parameters follow these)
+    kPads, kPadStyle, kCorner1, kPadCorner = kCorner1 + 4, kPadX, kPadY, kPadPress,
+    kLfo1Shape, kLfo1Rate, kLfo2Shape, kLfo2Rate, kCable1, kNowPlaying = kCable1 + 6 * 3, kNumParams
 };
+constexpr int kCables = 6;
+inline int cableP (int c, int k) { return kCable1 + c * 3 + k; }          // k: 0 source, 1 target, 2 amount
+// what a pad corner does to the dream. The first four are takes of their own, the last two leave parts out.
+enum Feel { kPlain = 0, kCloser, kWilder, kSparser, kBusier, kTakes, kNoDrums = kTakes, kJustDrums };
+const std::vector<std::string> kFeelNames { "Closer", "Wilder", "Sparser", "Busier", "No Drums", "Just Drums" };
+enum CornerShown { kShowOff = 0, kShowReady, kShowCorner };                // Pad Corner readout: off, ready, then the four corners
+enum Src { kSOff = 0, kSLfo1, kSLfo2, kSLoop, kSBar, kSKick, kSPress, kSPadX, kSPadY, kSWheel, kNumSrc };
+const std::vector<std::string> kSrcNames { "Off", "LFO 1", "LFO 2", "Loop Position", "Each Bar", "Kick Drum", "Pad Press", "Pad Left-Right", "Pad Up-Down", "Mod Wheel" };
+enum Dst { kDOff = 0, kDDream, kDChords, kDBass, kDMelody, kDArp, kDDrums, kDVolume, kDBright, kDPitch, kDLength, kNumDst };
+const std::vector<std::string> kDstNames { "Off", "Dream", "Chords Level", "Bass Level", "Melody Level", "Arp Level", "Drums Level", "Volume", "Brightness", "Pitch", "Note Length" };
+const std::vector<std::string> kLfoShapes { "Sine", "Triangle", "Ramp Up", "Ramp Down", "Square", "Random", "Drift" };
+const std::vector<std::string> kLfoRates { "1/16", "1/8", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars", "8 Bars" };
+constexpr double kLfoBeats[] { 0.25, 0.5, 1, 2, 4, 8, 16, 32 };
+
+float hash01 (int64_t n, uint32_t salt) { uint32_t h = (uint32_t) (n * 2654435761LL) ^ salt; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16; return (float) (h >> 8) / 16777215.0f; }
+
+// An LFO is worked out from the song position alone, so a loop sounds the same every time round. -1..1
+float lfo (int shape, double beats, double ppq, uint32_t salt)
+{
+    const double at = ppq / beats; const int64_t n = (int64_t) std::floor (at); const float x = (float) (at - (double) n);
+    switch (shape)
+    {
+        case 0: return dream::fastSin (x);
+        case 1: return x < 0.25f ? 4 * x : x < 0.75f ? 2 - 4 * x : 4 * x - 4;
+        case 2: return 2 * x - 1;
+        case 3: return 1 - 2 * x;
+        case 4: return x < 0.5f ? 1.0f : -1.0f;
+        case 5: return hash01 (n, salt) * 2 - 1;
+        default: { const float a = hash01 (n, salt), b = hash01 (n + 1, salt), e = x * x * (3 - 2 * x); return (a + (b - a) * e) * 2 - 1; }
+    }
+}
 enum Input { kInputOff = 0, kInputPads, kInputKeys, kInputDrums };      // 1.0's Input knob: still accepted, passed on to Start From / Pads Pick
 enum Start { kStartStyle = 0, kStartKeys, kStartDrums, kStartFile, kStartDream };
 constexpr int kMaxFiles = 512;
@@ -83,7 +124,7 @@ uint32_t hashText (const std::string& s) { uint32_t h = 2166136261u; for (char c
 
 // what the audio thread plays
 struct Ev { float t, d; uint8_t p, v, role; };
-struct PlaySet { std::array<std::vector<Ev>, 8> vars; float lengthBeats = 32; };
+struct PlaySet { std::array<std::array<std::vector<Ev>, 8>, kTakes> vars; float lengthBeats = 32; };
 
 } // namespace
 
@@ -133,6 +174,32 @@ public:
         label ("save_note", "Save Note");
         { mpc::Param p = mpc::boolParam ("saved", "Saved", false); p.automatable = false; addParam (p); }
 
+        // 1.2
+        addParam (mpc::boolParam ("pads", "MPCe Pads", false));
+        addParam (mpc::choiceParam ("pad_style", "Pad Style", { "Hit", "Slide" }, 0));
+        static const char* const cornerName[4] = { "Top Left", "Top Right", "Low Left", "Low Right" };
+        for (int c = 0; c < 4; ++c) addParam (mpc::choiceParam (("corner_" + std::to_string (c + 1)).c_str(), cornerName[c], kFeelNames, c));
+        auto show = [this] (mpc::Param p) { p.automatable = false; addParam (p); };
+        show (mpc::choiceParam ("pad_corner", "Pad Corner", { "Off", "Ready", "Top Left", "Top Right", "Low Left", "Low Right" }, 0));
+        show (mpc::floatParam ("pad_x", "Pad X", -100.0f, 100.0f, 0.0f, "", 0));
+        show (mpc::floatParam ("pad_y", "Pad Y", -100.0f, 100.0f, 0.0f, "", 0));
+        show (mpc::floatParam ("pad_press", "Pad Press", 0.0f, 100.0f, 0.0f, "%", 0));
+        for (int l = 0; l < 2; ++l)
+        {
+            const std::string n = std::to_string (l + 1);
+            addParam (mpc::choiceParam (("lfo" + n + "_shape").c_str(), ("LFO " + n + " Shape").c_str(), kLfoShapes, l ? 5 : 0));
+            addParam (mpc::choiceParam (("lfo" + n + "_rate").c_str(), ("LFO " + n + " Rate").c_str(), kLfoRates, l ? 2 : 4));
+        }
+        for (int c = 0; c < kCables; ++c)
+        {
+            const std::string id = "cable" + std::to_string (c + 1), n = "Cable " + std::to_string (c + 1);
+            addParam (mpc::choiceParam ((id + "_from").c_str(), (n + " From").c_str(), kSrcNames, 0));
+            addParam (mpc::choiceParam ((id + "_to").c_str(), (n + " To").c_str(), kDstNames, 0));
+            addParam (mpc::floatParam ((id + "_amount").c_str(), (n + " Amount").c_str(), -100.0f, 100.0f, 50.0f, "%", 0));
+        }
+        show (mpc::choiceParam ("now_playing", "Now Playing", { "-", "1", "2", "3", "4", "5", "6", "7", "8" }, 0));   // the dream a cable has moved to
+        enableMpe();
+
         scanFolders();
         seed = 0xDA7D2EA3u;
         ready = true;
@@ -156,7 +223,7 @@ public:
         outGain = std::pow (10.0f, get (kOutput) / 20.0f);
     }
 
-    void reset() override { synth.reset(); pending = 0; lastPpq = -1; }
+    void reset() override { synth.reset(); pending = 0; lastPpq = -1; mpeIn.reset(); pads.reset(); hitCorner = playCorner = -1; kickEnv = 0; }
 
     // ------------------------------------------------------------------ audio
     void process (mpc::ProcessContext& ctx) override
@@ -177,7 +244,18 @@ public:
         double ppq = playing ? t.ppqPos : freePpq;
         if (! playing) freePpq += n * bps;
 
+        padsOn = getBool (kPads);
+        {
+            mpc::MpeSettings ms = mpe();
+            if (padsOn) ms.enabled = true;                  // one switch: the corners need per-note input
+            if (ms.enabled != mpeOn) { mpeOn = ms.enabled; pressure = 0; mpeIn.reset(); }
+            mpeIn.setSettings (ms);
+            const mpc::MpePerformance pf = mpePerformance(); pressOn = pf.pressOn; slideOn = pf.slideOn;
+            pads.set (padsOn, getInt (kPadStyle) == 1);
+            if (! padsOn) hitCorner = playCorner = -1;
+        }
         handleMidiIn (ctx, ppq, bps, playing);
+        const int feel = pickCorner (n);
         // While it records you, only the parts you are not playing stay on, so you can hear yourself.
         const bool recording = captureState.load (std::memory_order_relaxed) == 2;
         if (recording && ! lastRecording) { synth.allOff(); flushMidiOffs (0); for (int i = 0; i < ctx.numMidiEvents; ++i) hearKey (ctx.midi[i]); }
@@ -187,15 +265,31 @@ public:
         int idx;
         do { idx = current.load (std::memory_order_acquire); inUse.store (idx, std::memory_order_seq_cst); } while (current.load (std::memory_order_seq_cst) != idx);
         const PlaySet& set = slots[(size_t) idx];
-        const int var = mpc::clamp (getInt (kVariation), 1, 8) - 1;
-        const auto& evs = set.vars[(size_t) var];
+        const bool cables = readCables();
+        const double Lb0 = set.lengthBeats > 0 ? set.lengthBeats : 4;
+        int var = mpc::clamp (getInt (kVariation), 1, 8) - 1;
+        if (cables && dreamCable)                            // a cable into Dream moves on sixteenth notes, not in between
+        {
+            const int64_t step = (int64_t) std::floor ((ppq + n * bps) * 4);
+            if (step != dreamStep) { dreamStep = step; dreamBy = (int) std::lround (modAt (kDDream, std::max (ppq, (double) step / 4), Lb0) * 7); }
+            var = mpc::clamp (var + dreamBy, 0, 7);
+        }
+        else { dreamStep = -1; dreamBy = 0; }
+        quiet (kNowPlaying, cables && dreamCable ? (float) (var + 1) : 0.0f);
+        const int take = feel > kPlain && feel < kTakes && ! set.vars[(size_t) feel][(size_t) var].empty() ? feel : 0;
+        const auto& evs = set.vars[(size_t) take][(size_t) var];
+        auto muted = [feel] (int role) { return (feel == kNoDrums && role == dream::kDrums) || (feel == kJustDrums && role != dream::kDrums); };
 
         float levels[5]; for (int r = 0; r < 5; ++r) levels[r] = get (kLvlChords + r) * 0.01f;
-        synth.setLevels (levels);
+        if (! cables) { synth.clearMods(); synth.setLevels (levels); volMod = 1; kickEnv = 0; }
 
         const bool sounding = playback == 1 || (playback == 0 && playing);
         if (! sounding || idx != lastSlot || var != lastVar || (lastPpq >= 0 && std::fabs (ppq - lastPpq) > 0.5 + n * bps)) { if (lastSounding) { synth.allOff(); flushMidiOffs (0); } }
-        lastSounding = sounding; lastSlot = idx; lastVar = var; lastPpq = ppq + n * bps;
+        // A corner or a cable has moved to another take while the MPC plays: chords, bass and melody that should already be
+        // sounding come in at once, so there is no hole until their next note.
+        const bool moved2 = sounding && lastSounding && idx == lastSlot && (feel != lastFeel || (var != lastVar && (padsOn || (cables && dreamCable))));
+        if (moved2 && feel != lastFeel && var == lastVar) { synth.allOff(); flushMidiOffs (0); }
+        lastSounding = sounding; lastSlot = idx; lastVar = var; lastFeel = feel; lastPpq = ppq + n * bps;
 
         // find this block's note starts
         struct Start { int off; const Ev* e; };
@@ -207,7 +301,7 @@ public:
             const double span = n * bps;
             for (const auto& e : evs)
             {
-                if (recording && (e.role == dream::kDrums) == capDrums) continue;
+                if ((recording && (e.role == dream::kDrums) == capDrums) || muted (e.role)) continue;
                 double dt = e.t - p0;
                 if (dt < 0) dt += Lb;                        // loop wrap
                 if (dt >= 0 && dt < span && ns < 256) starts[ns++] = { mpc::clamp ((int) (dt / bps), 0, n - 1), &e };
@@ -216,16 +310,51 @@ public:
         }
         const bool midiOut = getBool (kMidiOut);
         const double spbeat = 1.0 / bps;
+        float lengthMod = 1;
+        // with cables plugged in, everything they move is worked out every 32 samples
+        auto renderSpan = [&] (int from, int count)
+        {
+            if (! cables) { synth.render (L + from, R + from, count); return; }
+            for (int c; count > 0; from += c, count -= c)
+            {
+                c = std::min (count, 32);
+                const double at = ppq + from * bps;
+                float lv[5]; for (int r = 0; r < 5; ++r) lv[r] = mpc::clamp (levels[r] + modAt (kDChords + r, at, Lb0), 0.0f, 1.2f);
+                synth.setMods (lv, modAt (kDPitch, at, Lb0) * 2, mpc::clamp (modAt (kDBright, at, Lb0), -1.0f, 1.0f), c);
+                synth.render (L + from, R + from, c);
+                const float to = mpc::clamp (1 + modAt (kDVolume, at, Lb0), 0.0f, 1.5f), st = (to - volMod) / (float) c;
+                for (int i = 0; i < c; ++i) { volMod += st; L[from + i] *= volMod; R[from + i] *= volMod; }
+                volMod = to;
+                kickEnv *= std::exp ((float) -c / (0.11f * (float) sr));
+            }
+        };
+        if (moved2 && ! evs.empty())
+        {
+            double p0 = std::fmod (ppq, Lb0); if (p0 < 0) p0 += Lb0;
+            for (const auto& e : evs)
+            {
+                if (e.t >= p0) break;
+                const double left = e.t + e.d - p0;
+                if (left < 0.12 || e.role == dream::kDrums || e.role == dream::kArp || muted (e.role) || (recording && ! capDrums)) continue;
+                synth.noteOn (e.role, e.p, (float) e.v, left * spbeat);
+                if (midiOut) sendNote (e, 0, left * spbeat);
+            }
+        }
         int pos = 0;
         for (int i = 0; i <= ns; ++i)
         {
             const int upTo = i < ns ? starts[i].off : n;
-            if (upTo > pos) { synth.render (L + pos, R + pos, upTo - pos); tickMidiOffs (pos, upTo - pos); pos = upTo; }
+            if (upTo > pos) { renderSpan (pos, upTo - pos); tickMidiOffs (pos, upTo - pos); pos = upTo; }
             if (i < ns)
             {
                 const Ev& e = *starts[i].e;
-                synth.noteOn (e.role, e.p, (float) e.v, e.d * spbeat);
-                if (midiOut) sendNote (e, starts[i].off, e.d * spbeat);
+                if (cables)
+                {
+                    if (e.role == dream::kDrums && (e.p == 35 || e.p == 36)) kickEnv = 1;
+                    lengthMod = std::pow (4.0f, mpc::clamp (modAt (kDLength, ppq + starts[i].off * bps, Lb0), -1.0f, 1.0f));
+                }
+                synth.noteOn (e.role, e.p, (float) e.v, e.d * spbeat * lengthMod);
+                if (midiOut) sendNote (e, starts[i].off, e.d * spbeat * lengthMod);
             }
         }
 
@@ -243,7 +372,7 @@ public:
     // ------------------------------------------------------------------ parameters
     void parameterChanged (int index, float plain) override
     {
-        if (! ready || applying) return;
+        if (! ready || applying || index >= kNumParams) return;      // past kNumParams: the MPC's own MPE settings
         const bool on = plain >= 0.5f;
         // The MPC can write a value again that we already have: the second half of a tap, or our own report coming back.
         // These three act when they change, so a repeat must do nothing.
@@ -257,7 +386,8 @@ public:
             case kStart: startFrom ((int) std::lround (plain)); break;
             case kFilePrev: if (tapped (5, on)) stepFile (-1); break;
             case kFileNext: if (tapped (6, on)) stepFile (1); break;
-            case kVariation: quiet (kSaved, 0); bumpStatus(); break;
+            case kVariation: quiet (kSaved, 0); dropCorner.store (true); bumpStatus(); break;
+            case kPads: { const bool was = cornersOn.exchange (on); if (on != was) { quiet (kSaved, 0); if (on) buildCorners(); } break; }
             case kDream: if (tapped (0, on)) regenerate (true); break;
             case kEvolve: if (tapped (1, on)) evolve(); break;
             case kExport: if (tapped (2, on)) exportMidi (false); break;
@@ -381,7 +511,7 @@ private:
         info.name = "Daydream";
         info.vendor = "ECHOSCAPE";
         info.uniqueId = MPC_FOURCC ('E', 'd', 'D', 'r');
-        info.version = 1100;
+        info.version = 1200;
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
@@ -455,9 +585,52 @@ private:
             vars[(size_t) i].number = i + 1;
         }
         genKey = base.key; genBars = base.bars; genPreset = P.name;
+        if (cornersOn.load()) makeCorners (src, P, base);
         quiet (kSaved, 0);
         publish();
         updateLabels();
+    }
+
+    // The four takes behind the pad corners. Same seed, key and style as the dream itself. genMutex is held.
+    void makeCorners (const dream::Source* src, const dream::Preset& P, const dream::Options& base)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            dream::Options o = base;
+            o.variant = i;
+            const float wild = dream::clampv (base.wild * (0.55f + (float) i * 0.13f), 0.0f, 1.0f);
+            const auto& plain = vars[(size_t) i];
+            for (int f = kCloser; f < kTakes; ++f)
+            {
+                auto& v = corners[(size_t) f][(size_t) i];
+                o.wild = f == kCloser ? wild * 0.2f : std::min (1.0f, wild + 0.45f);
+                v = f == kSparser ? dream::thinner (plain, base.modes) : f == kBusier ? dream::fuller (plain, base.modes)
+                                                                       : dream::makeVariation (src, P, o, seed + (uint32_t) i * 7919u);
+                v.number = i + 1;
+            }
+        }
+        cornersReady = true;
+    }
+
+    // The pads were switched on: the dreams stay, only their corners are added.
+    void buildCorners()
+    {
+        std::lock_guard<std::mutex> lock (genMutex);
+        const auto& P = dream::presets()[(size_t) mpc::clamp (getInt (kGenre), 0, (int) dream::presets().size() - 1)];
+        const dream::Options base = currentOptions (&source, seed);
+        const dream::Source looped = dream::loopSource (source, base.bars);
+        makeCorners (source.valid ? &looped : nullptr, P, base);
+        publish();
+    }
+
+    // What you hear: the chosen dream as the last pad corner left it. genMutex is held.
+    dream::Variation heard (int var) const
+    {
+        const int feel = cornersOn.load() ? playFeel.load() : 0;
+        if (feel > kPlain && feel < kTakes && cornersReady) return corners[(size_t) feel][(size_t) var];
+        dream::Variation v = vars[(size_t) var];
+        if (feel >= kTakes) v.parts.erase (std::remove_if (v.parts.begin(), v.parts.end(), [feel] (const dream::Part& p) { return (p.role == dream::kDrums) == (feel == kNoDrums); }), v.parts.end());
+        return v;
     }
 
     void publish()
@@ -467,10 +640,11 @@ private:
         for (int s = 0; s < kSlots; ++s) if (s != cur && s != busy) { slot = s; break; }
         PlaySet& ps = slots[(size_t) slot];
         ps.lengthBeats = (float) genBars * 4;
-        for (int i = 0; i < 8; ++i)
+        for (int f = 0; f < kTakes; ++f) for (int i = 0; i < 8; ++i)
         {
-            auto& ev = ps.vars[(size_t) i]; ev.clear();
-            for (const auto& part : vars[(size_t) i].parts)
+            auto& ev = ps.vars[(size_t) f][(size_t) i]; ev.clear();
+            if (f > 0 && ! cornersOn.load()) continue;
+            for (const auto& part : (f == 0 ? vars : corners[(size_t) f])[(size_t) i].parts)
                 for (const auto& nt : part.notes)
                     if (nt.t >= 0 && nt.t < ps.lengthBeats) ev.push_back ({ nt.t, std::max (0.02f, nt.d), (uint8_t) dream::clampv (nt.p, 0, 127), (uint8_t) dream::clampv ((int) nt.v, 1, 127), (uint8_t) part.role });
             std::sort (ev.begin(), ev.end(), [] (const Ev& a, const Ev& b) { return a.t < b.t; });
@@ -604,7 +778,7 @@ private:
     {
         {
             std::lock_guard<std::mutex> lock (genMutex);
-            const auto& v = vars[(size_t) (mpc::clamp (getInt (kVariation), 1, 8) - 1)];
+            const dream::Variation v = heard (mpc::clamp (getInt (kVariation), 1, 8) - 1);
             dream::Source s; s.valid = true; s.bars = v.bars; s.key = v.key; s.chords = v.chords; s.bpm = hostBpm.load();
             for (const auto& part : v.parts) s.parts[(size_t) part.role] = part.notes;
             s.name = "Evolved: Var " + std::to_string (v.number);
@@ -620,6 +794,7 @@ private:
     void exportMidi (bool all)
     {
         std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
+        const int feel = ! all && cornersOn.load() ? playFeel.load() : 0;
         {
             std::lock_guard<std::mutex> lock (genMutex);
             const float bpm = hostBpm.load();
@@ -628,9 +803,9 @@ private:
             {
                 if (! all && i != sel) continue;
                 char name[160];
-                std::snprintf (name, sizeof (name), "Daydream %s Var%d %s%s %dbpm %08X.mid", genPreset.c_str(), i + 1, dream::noteNameIn (genKey.tonic, genKey.tonic, genKey.minor), genKey.minor ? "m" : "", (int) std::lround (bpm), seed);
+                std::snprintf (name, sizeof (name), "Daydream %s Var%d%s%s %s%s %dbpm %08X.mid", genPreset.c_str(), i + 1, feel > 0 ? " " : "", feel > 0 ? kFeelNames[(size_t) feel - 1].c_str() : "", dream::noteNameIn (genKey.tonic, genKey.tonic, genKey.minor), genKey.minor ? "m" : "", (int) std::lround (bpm), seed);
                 std::string fn; for (char c : std::string (name)) fn += (c == '/' || c == '&') ? '-' : c;
-                files.push_back ({ fn, dream::writeMidi (vars[(size_t) i].parts, bpm, stem (fn)) });
+                files.push_back ({ fn, dream::writeMidi ((feel > 0 ? heard (i) : vars[(size_t) i]).parts, bpm, stem (fn)) });
             }
         }
         mkdirs (outFolder);
@@ -645,7 +820,7 @@ private:
         mpc::log ("Daydream: exported %d file(s) to %s", ok, outFolder.c_str());
         {
             std::lock_guard<std::mutex> lock (labelMutex);
-            saveText = ok < (int) files.size() ? std::string ("Could not save here") : all ? std::string ("Saved all 8 dreams") : "Saved dream " + std::to_string (mpc::clamp (getInt (kVariation), 1, 8));
+            saveText = ok < (int) files.size() ? std::string ("Could not save here") : all ? std::string ("Saved all 8 dreams") : "Saved dream " + std::to_string (mpc::clamp (getInt (kVariation), 1, 8)) + (feel > 0 ? ", " + lower (kFeelNames[(size_t) feel - 1]) : "");
             quiet (kSaveNote, (float) (hashText (saveText) % 1000));
         }
         quiet (kSaved, 1);
@@ -665,18 +840,30 @@ private:
     {
         const int from = getInt (kStart);
         const bool keys = from == kStartKeys, drums = from == kStartDrums;
-        const bool pads = getBool (kPadsPick);
+        const bool pick = getBool (kPadsPick) || padsOn;
         for (int i = 0; i < ctx.numMidiEvents; ++i)
         {
             const auto& e = ctx.midi[i];
+            if (mpeIn.handle (e))                               // where the finger is and how hard it presses
+            {
+                const int ch = e.channel();
+                pads.move (ch, mpeIn.settings().isNoteChannel (ch) ? mpeIn.bend (ch) : 0.0f, mpeIn.slide (ch));
+                continue;
+            }
+            if (e.isController() && e.controller() == 1) wheel = (float) e.controllerValue() / 127.0f;
+            else if ((e.data[0] & 0xF0) == 0xD0) pressure = (float) e.data[1] / 127.0f;
+            else if ((e.data[0] & 0xF0) == 0xA0) pressure = (float) e.data[2] / 127.0f;
+            if (e.isNoteOn()) padCh = e.channel();
+            else if (e.isNoteOff()) { if (e.channel() == pads.shownChannel() && e.data[1] == padNote) pads.noteOff (e.channel()); }
+            else if (e.isAllNotesOff()) for (int c = 0; c < 16; ++c) pads.noteOff (c);
             const int listening = captureState.load (std::memory_order_acquire);
             const bool taking = (keys || drums) && (listening == 1 || listening == 2);
             if (keys || drums) hearKey (e);
             const double at = ppq + e.sampleOffset * bps;
-            if (pads && ! taking && e.isNoteOn())
+            if (pick && ! taking && e.isNoteOn())
             {
                 const int k = e.data[1] - getInt (kPadBase);
-                if (k >= 0 && k < 8) { change (kVariation, (float) (k + 1)); bumpStatusRT(); }
+                if (k >= 0 && k < 8) { change (kVariation, (float) (k + 1)); bumpStatusRT(); dropCorner.store (false); if (padsOn) { pads.noteOn (e.channel()); padNote = e.data[1]; hitCorner = -1; newPad = true; } }
                 else if (k == 8) dreamRequest.store (true);
                 else if (k == 9) evolveRequest.store (true);
             }
@@ -714,6 +901,68 @@ private:
         const int st = captureState.load (std::memory_order_relaxed);
         const int bars = (int) (capLen / 4.0);
         quiet (kListen, st == 1 ? 100.0f : st >= 2 ? (float) (200 + bars * 20 + mpc::clamp ((int) ((ppq - capStart) / 4.0), 0, bars - 1)) : customSource.load() ? 1.0f : 0.0f);
+    }
+
+    // Which corner the dream plays from, and what that corner does. Hit: the corner struck stays until the next pad.
+    // Slide: the corner under the finger, and the plain dream again when it lifts.
+    int pickCorner (int n)
+    {
+        if (! padsOn) { playFeel.store (0, std::memory_order_relaxed); quiet (kPadCorner, kShowOff); return 0; }
+        if (dropCorner.exchange (false)) { pads.noteOff (pads.shownChannel()); hitCorner = -1; playCorner = -1; }      // a moon was tapped on the screen
+        const int now = pads.shownCorner();
+        if (getInt (kPadStyle) == 0) { if (now >= 0) hitCorner = now; playCorner = hitCorner; }
+        else
+        {
+            hitCorner = -1;
+            if (now == playCorner) cornerWait = 0;
+            else if (newPad || now < 0 || (cornerWait += n) >= (int) (0.04 * sr)) { playCorner = now; cornerWait = 0; }   // no chatter on the lines between
+        }
+        newPad = false;
+        const int feel = playCorner < 0 ? 0 : 1 + mpc::clamp (getInt (kCorner1 + playCorner), 0, (int) kFeelNames.size() - 1);
+        playFeel.store (feel, std::memory_order_relaxed);
+        quiet (kPadCorner, (float) (playCorner < 0 ? kShowReady : kShowCorner + playCorner));
+        if ((showWait -= n) <= 0)                               // the finger's readouts, about 25 times a second
+        {
+            showWait = (int) (0.04 * sr);
+            quiet (kPadX, std::round (pads.shownX() * 100)); quiet (kPadY, std::round (pads.shownY() * 100)); quiet (kPadPress, std::round (pressNow() * 100));
+        }
+        return feel;
+    }
+    float pressNow() const { return mpeOn ? ! pressOn ? 0.0f : std::max (mpeIn.pressure (padCh), mpeIn.masterPressure()) : pressure; }
+
+    // ------------------------------------------------------------------ mod matrix (audio thread)
+    bool readCables()
+    {
+        numPlugged = 0; dreamCable = false;
+        for (int c = 0; c < kCables; ++c)
+        {
+            const int from = getInt (cableP (c, 0)), to = getInt (cableP (c, 1)); const float amt = get (cableP (c, 2)) * 0.01f;
+            if (from <= kSOff || to <= kDOff || std::fabs (amt) < 0.005f) continue;
+            plugged[numPlugged++] = { from, to, amt }; dreamCable |= to == kDDream;
+        }
+        for (int l = 0; l < 2; ++l) { lfoShape[l] = getInt (kLfo1Shape + l * 2); lfoBeats[l] = kLfoBeats[mpc::clamp (getInt (kLfo1Rate + l * 2), 0, 7)]; }
+        return numPlugged > 0;
+    }
+    float sourceAt (int s, double ppq, double loopBeats) const
+    {
+        switch (s)
+        {
+            case kSLfo1: case kSLfo2: { const int l = s - kSLfo1; return lfo (lfoShape[l], lfoBeats[l], ppq, 77u + (uint32_t) l * 1000u); }
+            case kSLoop: { const double x = ppq / loopBeats; return (float) (x - std::floor (x)); }
+            case kSBar: return hash01 ((int64_t) std::floor (ppq / 4), 4242u) * 2 - 1;
+            case kSKick: return kickEnv;
+            case kSPress: return pressNow();
+            case kSPadX: return mpeOn ? mpc::clamp (padsOn ? pads.shownX() : mpeIn.bend (padCh), -1.0f, 1.0f) : 0.0f;
+            case kSPadY: return mpeOn && slideOn ? mpc::clamp (mpeIn.slide (padCh) * 2 - 2 * mpc::dsp::MpeInput::kSlideNeutral, -1.0f, 1.0f) : 0.0f;
+            case kSWheel: return wheel;
+            default: return 0;
+        }
+    }
+    float modAt (int target, double ppq, double loopBeats) const
+    {
+        float m = 0;
+        for (int c = 0; c < numPlugged; ++c) if (plugged[c].to == target) m += plugged[c].amount * sourceAt (plugged[c].from, ppq, loopBeats);
+        return m;
     }
 
     // While START listens, the keys or pads you play sound through Daydream too.
@@ -810,7 +1059,19 @@ private:
     double sr = 44100, freePpq = 0, lastPpq = -1;
     float outGain = 1;
     dream::Synth synth;
-    bool lastSounding = false, lastRecording = false; int lastSlot = -1, lastVar = -1;
+    bool lastSounding = false, lastRecording = false; int lastSlot = -1, lastVar = -1, lastFeel = 0;
+
+    // pads and cables (audio thread)
+    mpc::dsp::MpeInput mpeIn;
+    MpcePads pads;
+    bool padsOn = false, mpeOn = false, pressOn = true, slideOn = true, newPad = false, dreamCable = false;
+    int padCh = 0, padNote = -1, hitCorner = -1, playCorner = -1, cornerWait = 0, showWait = 0, numPlugged = 0, dreamBy = 0, lfoShape[2] = {};
+    int64_t dreamStep = -1;
+    double lfoBeats[2] = { 4, 1 };
+    float pressure = 0, wheel = 0, kickEnv = 0, volMod = 1;
+    struct Cable { int from, to; float amount; } plugged[kCables] = {};
+    std::atomic<bool> dropCorner { false }, cornersOn { false };
+    std::atomic<int> playFeel { 0 };
 
     PlaySet slots[kSlots];
     std::atomic<int> current { 0 }, inUse { 0 };
@@ -821,6 +1082,8 @@ private:
     dream::Source source;
     std::string sourceFile;
     std::array<dream::Variation, 8> vars;
+    std::array<std::array<dream::Variation, 8>, kTakes> corners;      // [Feel]: made only while MPCe Pads is on
+    bool cornersReady = false;
     uint32_t seed = 1;
     dream::Key genKey; int genBars = 8; std::string genPreset = "Hyperpop";
     std::vector<std::string> midiFiles;
